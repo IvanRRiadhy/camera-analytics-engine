@@ -60,6 +60,8 @@ class EventPublisher(ABC):
     health state transitions, exponential backoff retries, and metrics tracking.
     """
 
+    is_network: bool = False
+
     def __init__(
         self,
         name: str,
@@ -186,12 +188,20 @@ class EventPublisher(ABC):
         routing_key: str,
         payload_dict: Dict[str, Any],
         is_snapshot: Optional[bool] = None,
+        sent: Optional[bool] = None,
     ) -> bool:
         """Publish raw payload dictionary with per-publisher interval & independent change detection evaluation."""
         if not self._is_running or not self._enabled:
             return False
 
         # Determine if payload is an analytics snapshot subject to change detection and throttling
+        health_keys = getattr(
+            self,
+            "_healthcheck_routing_keys",
+            ["engine.heartbeat.", "analytics.runtime.snapshot", "engine.register."],
+        )
+        is_healthcheck = any(routing_key.startswith(k) for k in health_keys)
+
         if is_snapshot is None:
             is_telemetry = (
                 "heartbeat" in exchange.lower()
@@ -199,13 +209,14 @@ class EventPublisher(ABC):
                 or "command" in exchange.lower()
                 or "heartbeat" in routing_key.lower()
                 or "register" in routing_key.lower()
+                or is_healthcheck
             )
             is_snapshot = not is_telemetry and ("plugins" in payload_dict or "snapshot" in routing_key.lower())
 
         camera_id = str(payload_dict.get("cameraId") or payload_dict.get("camera_id") or "default_camera")
         now = time.time()
 
-        if is_snapshot:
+        if is_snapshot and not is_healthcheck:
             # 1. Per-Publisher Interval Check
             last_pub_time = self._last_published_times.get(camera_id, 0.0)
             if (now - last_pub_time) < self.publish_interval_seconds:
@@ -220,8 +231,11 @@ class EventPublisher(ABC):
                 self._last_published_signatures[camera_id] = sig
 
         try:
-            res = self.on_publish_raw(exchange, routing_key, payload_dict)
-            if res and is_snapshot:
+            try:
+                res = self.on_publish_raw(exchange, routing_key, payload_dict, sent=sent)
+            except TypeError:
+                res = self.on_publish_raw(exchange, routing_key, payload_dict)
+            if res and is_snapshot and not is_healthcheck:
                 self._last_published_times[camera_id] = now
             return res
         except Exception as exc:
@@ -229,7 +243,7 @@ class EventPublisher(ABC):
             self.metrics.record_failure(str(exc))
             return False
 
-    def on_publish_raw(self, exchange: str, routing_key: str, payload_dict: Dict[str, Any]) -> bool:
+    def on_publish_raw(self, exchange: str, routing_key: str, payload_dict: Dict[str, Any], **kwargs: Any) -> bool:
         """Default hook fallback: converts dict payload to JSON string and calls publish()."""
         json_str = json.dumps(payload_dict, separators=(",", ":"))
         return self.publish(event=None, serialized_payload=json_str)

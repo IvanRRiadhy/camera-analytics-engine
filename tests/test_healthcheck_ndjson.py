@@ -1,0 +1,295 @@
+"""Unit tests for Healthcheck NDJSON logging functionality."""
+
+import json
+import os
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+from camera_analytics.communication.manager import CommunicationManager
+from camera_analytics.communication.publisher_base import EventPublisher
+from camera_analytics.communication.publishers.log_publisher import LogPublisher
+
+
+class FakeNetworkPublisher(EventPublisher):
+    """Synthetic network publisher for testing network delivery status reporting."""
+
+    is_network: bool = True
+
+    def __init__(self, name: str = "fake_network", enabled: bool = True, behavior: str = "success") -> None:
+        super().__init__(name=name, enabled=enabled)
+        self.behavior = behavior
+        self.received_payloads: list[dict[str, Any]] = []
+
+    def publish(self, event: Any, serialized_payload: str) -> bool:
+        return True
+
+    def on_publish_raw(self, exchange: str, routing_key: str, payload_dict: Dict[str, Any], **kwargs: Any) -> bool:
+        self.received_payloads.append(payload_dict)
+        if self.behavior == "success":
+            return True
+        elif self.behavior == "failure":
+            return False
+        elif self.behavior == "raise":
+            raise ConnectionError("Simulated network broker transport connection dropped")
+        return False
+
+
+class TestHealthcheckNdjson(unittest.TestCase):
+    """Test suite covering healthcheck NDJSON logging, redaction, and delivery reporting."""
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.mkdtemp()
+
+    def tearDown(self) -> None:
+        CommunicationManager.reset_instance()
+        if os.path.exists(self.temp_dir):
+            shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_default_key_absent_writes_no_health_file(self) -> None:
+        """Default configuration (healthcheck_ndjson_filename is None) creates no health file."""
+        pub = LogPublisher(log_dir=self.temp_dir)
+        pub.initialize({})
+        pub.start()
+
+        hb = {"instance_id": "engine_1", "status": "OK"}
+        pub.publish_raw("cctv.engine.heartbeat", "engine.heartbeat.engine_1", hb)
+        pub.flush()
+        pub.stop()
+
+        health_file = os.path.join(self.temp_dir, "health.ndjson")
+        self.assertFalse(os.path.exists(health_file))
+
+    def test_enabled_writes_matching_keys_and_ignores_non_matching(self) -> None:
+        """Healthcheck logger writes heartbeat, runtime snapshot, and register messages, but ignores other keys."""
+        pub = LogPublisher(
+            log_dir=self.temp_dir,
+            healthcheck_ndjson_filename="health.ndjson",
+        )
+        pub.initialize({})
+        pub.start()
+
+        # 1. Matching: heartbeat
+        pub.publish_raw("cctv.engine.heartbeat", "engine.heartbeat.e1", {"msg": "hb"})
+        # 2. Matching: 1Hz runtime snapshot
+        pub.publish_raw("cctv.analytics", "analytics.runtime.snapshot", {"msg": "runtime_snap"})
+        # 3. Matching: engine register
+        pub.publish_raw("cctv.engine.register", "engine.register.e1", {"msg": "reg"})
+        # 4. Non-matching: analytics 2s snapshot
+        pub.publish_raw("cctv.analytics", "analytics.snapshot", {"msg": "analytics_snap"})
+        # 5. Non-matching: command results
+        pub.publish_raw("cctv.engine.command_results", "engine.results.cmd1", {"msg": "cmd"})
+
+        pub.flush()
+        pub.stop()
+
+        health_file = os.path.join(self.temp_dir, "health.ndjson")
+        self.assertTrue(os.path.exists(health_file))
+
+        with open(health_file, "r", encoding="utf-8") as f:
+            lines = [json.loads(line) for line in f if line.strip()]
+
+        self.assertEqual(len(lines), 3)
+        self.assertEqual(lines[0]["routing_key"], "engine.heartbeat.e1")
+        self.assertEqual(lines[1]["routing_key"], "analytics.runtime.snapshot")
+        self.assertEqual(lines[2]["routing_key"], "engine.register.e1")
+
+    def test_sent_status_with_network_publisher(self) -> None:
+        """Record reports sent=True on network success, and sent=False on failure, exception, or no network publisher."""
+        comm_mgr = CommunicationManager.get_instance()
+        comm_mgr.initialize({})
+        comm_mgr.start()
+
+        log_pub = LogPublisher(
+            name="log",
+            log_dir=self.temp_dir,
+            healthcheck_ndjson_filename="health.ndjson",
+        )
+        log_pub.initialize({})
+        log_pub.start()
+        comm_mgr.publisher_manager.register_publisher(log_pub)
+
+        # Case 1: Network publisher succeeds -> sent=True
+        net_pub_success = FakeNetworkPublisher(name="net_success", behavior="success")
+        net_pub_success.initialize({})
+        net_pub_success.start()
+        comm_mgr.publisher_manager.register_publisher(net_pub_success)
+
+        comm_mgr.publish_raw("cctv.engine.heartbeat", "engine.heartbeat.e1", {"case": 1})
+
+        # Case 2: Network publisher fails -> sent=False
+        comm_mgr.publisher_manager._publishers.pop("net_success", None)
+        net_pub_fail = FakeNetworkPublisher(name="net_fail", behavior="failure")
+        net_pub_fail.initialize({})
+        net_pub_fail.start()
+        comm_mgr.publisher_manager.register_publisher(net_pub_fail)
+
+        comm_mgr.publish_raw("cctv.engine.heartbeat", "engine.heartbeat.e1", {"case": 2})
+
+        # Case 3: Network publisher raises exception -> sent=False
+        comm_mgr.publisher_manager._publishers.pop("net_fail", None)
+        net_pub_raise = FakeNetworkPublisher(name="net_raise", behavior="raise")
+        net_pub_raise.initialize({})
+        net_pub_raise.start()
+        comm_mgr.publisher_manager.register_publisher(net_pub_raise)
+
+        comm_mgr.publish_raw("cctv.engine.heartbeat", "engine.heartbeat.e1", {"case": 3})
+
+        # Case 4: No network publisher configured -> sent=False
+        comm_mgr.publisher_manager._publishers.pop("net_raise", None)
+
+        comm_mgr.publish_raw("cctv.engine.heartbeat", "engine.heartbeat.e1", {"case": 4})
+
+        log_pub.flush()
+        comm_mgr.dispose()
+
+        health_file = os.path.join(self.temp_dir, "health.ndjson")
+        with open(health_file, "r", encoding="utf-8") as f:
+            records = [json.loads(line) for line in f if line.strip()]
+
+        self.assertEqual(len(records), 4)
+        self.assertTrue(records[0]["sent"], "Expected sent=True on success")
+        self.assertFalse(records[1]["sent"], "Expected sent=False on failure")
+        self.assertFalse(records[2]["sent"], "Expected sent=False on exception")
+        self.assertFalse(records[3]["sent"], "Expected sent=False when no network publisher configured")
+
+    def test_file_is_truncated_on_fresh_start(self) -> None:
+        """Healthcheck NDJSON file is opened in 'w' mode and truncated on each start."""
+        pub = LogPublisher(
+            log_dir=self.temp_dir,
+            healthcheck_ndjson_filename="health.ndjson",
+        )
+        pub.initialize({})
+        pub.start()
+        pub.publish_raw("cctv.engine.heartbeat", "engine.heartbeat.e1", {"seq": 1})
+        pub.publish_raw("cctv.engine.heartbeat", "engine.heartbeat.e1", {"seq": 2})
+        pub.flush()
+        pub.stop()
+
+        health_file = os.path.join(self.temp_dir, "health.ndjson")
+        with open(health_file, "r", encoding="utf-8") as f:
+            self.assertEqual(len(f.readlines()), 2)
+
+        # Fresh start truncates file
+        pub.start()
+        pub.publish_raw("cctv.engine.heartbeat", "engine.heartbeat.e1", {"seq": 3})
+        pub.flush()
+        pub.stop()
+
+        with open(health_file, "r", encoding="utf-8") as f:
+            lines = f.readlines()
+            self.assertEqual(len(lines), 1)
+            record = json.loads(lines[0])
+            self.assertEqual(record["payload"]["seq"], 3)
+
+    def test_nested_rtsp_url_redacted_in_file_and_unchanged_in_network_publisher(self) -> None:
+        """Sensitive credentials in RTSP URLs are redacted in the file and preserved in memory for network publishers."""
+        comm_mgr = CommunicationManager.get_instance()
+        comm_mgr.initialize({})
+        comm_mgr.start()
+
+        log_pub = LogPublisher(
+            name="log",
+            log_dir=self.temp_dir,
+            healthcheck_ndjson_filename="health.ndjson",
+        )
+        log_pub.initialize({})
+        log_pub.start()
+        comm_mgr.publisher_manager.register_publisher(log_pub)
+
+        net_pub = FakeNetworkPublisher(name="net_pub", behavior="success")
+        net_pub.initialize({})
+        net_pub.start()
+        comm_mgr.publisher_manager.register_publisher(net_pub)
+
+        raw_url = "rtsp://alice:secret123@192.168.1.100:554/live/stream0"
+        payload = {
+            "instance_id": "engine_1",
+            "camera_catalog": [
+                {
+                    "cam_id": "cam_lobby",
+                    "stream_source": raw_url,
+                }
+            ],
+            "status": "HEALTHY",
+        }
+
+        comm_mgr.publish_raw("cctv.engine.heartbeat", "engine.heartbeat.e1", payload)
+        log_pub.flush()
+        comm_mgr.dispose()
+
+        # 1. Verify object delivered to network publisher is UNCHANGED
+        self.assertEqual(len(net_pub.received_payloads), 1)
+        delivered_payload = net_pub.received_payloads[0]
+        self.assertEqual(delivered_payload["camera_catalog"][0]["stream_source"], raw_url)
+        self.assertEqual(payload["camera_catalog"][0]["stream_source"], raw_url)
+
+        # 2. Verify URL is REDACTED on disk in health.ndjson
+        health_file = os.path.join(self.temp_dir, "health.ndjson")
+        with open(health_file, "r", encoding="utf-8") as f:
+            record = json.loads(f.readline())
+
+        logged_url = record["payload"]["camera_catalog"][0]["stream_source"]
+        self.assertNotIn("secret123", logged_url)
+        self.assertNotIn("alice", logged_url)
+        self.assertEqual(logged_url, "rtsp://<redacted>@192.168.1.100:554/live/stream0")
+        self.assertEqual(record["payload"]["status"], "HEALTHY")
+
+    def test_write_failure_does_not_raise_and_does_not_stop_publishing(self) -> None:
+        """Failure to open or write the health file does not raise into publish_raw or abort execution."""
+        # Point to an impossible/invalid path to trigger open error
+        invalid_path_pub = LogPublisher(
+            log_dir=os.path.join(self.temp_dir, "nonexistent_sub"),
+            healthcheck_ndjson_filename="health.ndjson",
+        )
+        # Artificially invalidate file opening by making target a directory
+        target_file = Path(self.temp_dir) / "nonexistent_sub" / "health.ndjson"
+        target_file.parent.mkdir(parents=True, exist_ok=True)
+        target_file.mkdir(parents=True, exist_ok=True)  # File path is a directory -> open(..., 'w') fails with IsADirectoryError / PermissionError
+
+        invalid_path_pub.initialize({})
+        invalid_path_pub.start()  # Handles error gracefully, disables health logging
+
+        # Publishing must not raise
+        res = invalid_path_pub.publish_raw("cctv.engine.heartbeat", "engine.heartbeat.e1", {"test": 1})
+        self.assertTrue(res)
+
+        # Publish a second time to ensure error is logged at most once without crashing
+        res2 = invalid_path_pub.publish_raw("cctv.engine.heartbeat", "engine.heartbeat.e1", {"test": 2})
+        self.assertTrue(res2)
+        invalid_path_pub.stop()
+
+    def test_every_one_of_n_rapid_messages_recorded(self) -> None:
+        """Health records bypass publish_interval_seconds throttling and change detection."""
+        pub = LogPublisher(
+            log_dir=self.temp_dir,
+            healthcheck_ndjson_filename="health.ndjson",
+            publish_interval_seconds=10.0,  # Strict interval: would drop rapid snapshots
+            ignore_change_detection=False,   # Change detection enabled: would drop identical snapshots
+        )
+        pub.initialize({})
+        pub.start()
+
+        # Emit 10 identical runtime snapshots rapidly in a loop
+        payload = {"engine_id": "engine_1", "fps": 30.0, "status": "OK"}
+        for i in range(10):
+            pub.publish_raw(
+                exchange="cctv.analytics",
+                routing_key="analytics.runtime.snapshot",
+                payload_dict=payload,
+            )
+
+        pub.flush()
+        pub.stop()
+
+        health_file = os.path.join(self.temp_dir, "health.ndjson")
+        with open(health_file, "r", encoding="utf-8") as f:
+            lines = f.readlines()
+
+        self.assertEqual(len(lines), 10, "Expected all 10 rapid messages to be recorded without deduplication or throttling")
+
+
+if __name__ == "__main__":
+    unittest.main()

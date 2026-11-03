@@ -34,6 +34,8 @@ class RabbitMQPublisher(EventPublisher):
         password: Password for authentication (e.g. ${RABBITMQ_PASSWORD}).
     """
 
+    is_network: bool = True
+
     def __init__(
         self,
         name: str = "rabbitmq",

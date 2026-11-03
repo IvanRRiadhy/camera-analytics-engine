@@ -24,8 +24,23 @@ from typing import Any, Dict, Optional, TextIO
 from camera_analytics.communication.models import StandardAnalyticsEvent
 from camera_analytics.communication.publisher_base import EventPublisher, PublisherHealthState
 from camera_analytics.communication.registry import PublisherRegistry
+from camera_analytics.utils.url_sanitizer import redact_rtsp_url
 
 logger = logging.getLogger(__name__)
+
+
+def _sanitize_for_healthcheck(val: Any) -> Any:
+    """Recursively sanitize URLs in dicts, lists, and strings for healthcheck export."""
+    if isinstance(val, dict):
+        return {k: _sanitize_for_healthcheck(v) for k, v in val.items()}
+    elif isinstance(val, list):
+        return [_sanitize_for_healthcheck(v) for v in val]
+    elif isinstance(val, tuple):
+        return tuple(_sanitize_for_healthcheck(v) for v in val)
+    elif isinstance(val, str):
+        redacted = redact_rtsp_url(val)
+        return redacted if redacted != "<unparseable>" else val
+    return val
 
 
 @PublisherRegistry.register("log")
@@ -60,6 +75,22 @@ class LogPublisher(EventPublisher):
         self._ndjson_handle: Optional[TextIO] = None
         self._lock = threading.Lock()
 
+        # Healthcheck NDJSON file configuration & state
+        self._healthcheck_ndjson_filename: Optional[str] = kwargs.get("healthcheck_ndjson_filename", None)
+        self._healthcheck_routing_keys: list[str] = list(
+            kwargs.get(
+                "healthcheck_routing_keys",
+                ["engine.heartbeat.", "analytics.runtime.snapshot", "engine.register."],
+            )
+        )
+        self._healthcheck_path: Optional[Path] = (
+            self._log_dir / self._healthcheck_ndjson_filename if self._healthcheck_ndjson_filename else None
+        )
+        self._healthcheck_handle: Optional[TextIO] = None
+        self._healthcheck_lock = threading.Lock()
+        self._healthcheck_error_logged = False
+        self._healthcheck_enabled = bool(self._healthcheck_ndjson_filename)
+
     def on_initialize(self, config: Dict[str, Any]) -> None:
         """Initialize log publisher settings from config dict."""
         if "log_dir" in config:
@@ -71,10 +102,42 @@ class LogPublisher(EventPublisher):
         self._max_backup_files = config.get("max_backup_files", config.get("backup_count", self._max_backup_files))
         self._keep_last_days = config.get("keep_last_days", self._keep_last_days)
 
+        if "healthcheck_ndjson_filename" in config:
+            self._healthcheck_ndjson_filename = config["healthcheck_ndjson_filename"]
+            self._healthcheck_enabled = bool(self._healthcheck_ndjson_filename)
+            self._healthcheck_path = (
+                self._log_dir / self._healthcheck_ndjson_filename if self._healthcheck_ndjson_filename else None
+            )
+
+        if "healthcheck_routing_keys" in config and isinstance(config["healthcheck_routing_keys"], list):
+            self._healthcheck_routing_keys = list(config["healthcheck_routing_keys"])
+
     def on_start(self) -> None:
         """Create log directory and open persistent file streams."""
         self._log_dir.mkdir(parents=True, exist_ok=True)
         self._open_handles()
+        self._open_healthcheck_handle()
+
+    def _open_healthcheck_handle(self) -> None:
+        """Open healthcheck file handle in 'w' mode (truncated) once at start."""
+        if not self._healthcheck_enabled or not self._healthcheck_path:
+            return
+
+        with self._healthcheck_lock:
+            if self._healthcheck_handle and not self._healthcheck_handle.closed:
+                try:
+                    self._healthcheck_handle.close()
+                except Exception:
+                    pass
+                self._healthcheck_handle = None
+
+            try:
+                self._healthcheck_handle = open(self._healthcheck_path, mode="w", encoding="utf-8")
+            except Exception as exc:
+                self._healthcheck_enabled = False
+                if not self._healthcheck_error_logged:
+                    self._healthcheck_error_logged = True
+                    logger.error("Failed to open healthcheck NDJSON file: %s", exc)
 
     def _open_handles(self) -> None:
         """Open persistent file handles with append mode."""
@@ -142,10 +205,60 @@ class LogPublisher(EventPublisher):
             # Run retention cleanup
             self._cleanup_old_backups(path)
 
-    def on_publish_raw(self, exchange: str, routing_key: str, payload_dict: Dict[str, Any]) -> bool:
-        """Write dual outputs: human-readable block + machine-readable NDJSON line."""
+    def _write_healthcheck_record(
+        self,
+        exchange: str,
+        routing_key: str,
+        payload_dict: Dict[str, Any],
+        sent: bool,
+    ) -> None:
+        """Write single sanitized healthcheck record to healthcheck NDJSON file."""
+        if not self._healthcheck_enabled:
+            return
+
+        try:
+            now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+            sanitized_payload = _sanitize_for_healthcheck(payload_dict)
+            record = {
+                "recorded_at": now_iso,
+                "exchange": exchange,
+                "routing_key": routing_key,
+                "sent": bool(sent),
+                "payload": sanitized_payload,
+            }
+            line = json.dumps(record, separators=(",", ":")) + "\n"
+
+            with self._healthcheck_lock:
+                if self._healthcheck_handle and not self._healthcheck_handle.closed:
+                    self._healthcheck_handle.write(line)
+                    self._healthcheck_handle.flush()
+        except Exception as exc:
+            if not self._healthcheck_error_logged:
+                self._healthcheck_error_logged = True
+                logger.error("Failed writing to healthcheck NDJSON file: %s", exc)
+
+    def on_publish_raw(
+        self,
+        exchange: str,
+        routing_key: str,
+        payload_dict: Dict[str, Any],
+        sent: Optional[bool] = None,
+        **kwargs: Any,
+    ) -> bool:
+        """Write dual outputs: human-readable block + machine-readable NDJSON line, plus optional healthcheck record."""
         if not self._is_running or not self._enabled:
             return False
+
+        # Record healthcheck if configured and routing key matches prefix
+        if self._healthcheck_enabled:
+            is_health = any(routing_key.startswith(k) for k in self._healthcheck_routing_keys)
+            if is_health:
+                self._write_healthcheck_record(
+                    exchange=exchange,
+                    routing_key=routing_key,
+                    payload_dict=payload_dict,
+                    sent=bool(sent) if sent is not None else False,
+                )
 
         t_start = time.time()
         try:
@@ -191,6 +304,13 @@ class LogPublisher(EventPublisher):
                 self._human_handle.flush()
             if self._ndjson_handle and not self._ndjson_handle.closed:
                 self._ndjson_handle.flush()
+
+        with self._healthcheck_lock:
+            if self._healthcheck_handle and not self._healthcheck_handle.closed:
+                try:
+                    self._healthcheck_handle.flush()
+                except Exception:
+                    pass
 
     def _format_human_readable(self, s: Dict[str, Any]) -> str:
         cam_id = s.get("cameraId", "Unknown")
@@ -251,3 +371,11 @@ class LogPublisher(EventPublisher):
                 self._human_handle.close()
             if self._ndjson_handle and not self._ndjson_handle.closed:
                 self._ndjson_handle.close()
+
+        with self._healthcheck_lock:
+            if self._healthcheck_handle and not self._healthcheck_handle.closed:
+                try:
+                    self._healthcheck_handle.close()
+                except Exception:
+                    pass
+                self._healthcheck_handle = None

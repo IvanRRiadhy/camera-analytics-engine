@@ -24,6 +24,8 @@ logger = logging.getLogger(__name__)
 class RestPublisher(EventPublisher):
     """Event Publisher that sends POST requests to REST Webhook endpoints."""
 
+    is_network: bool = True
+
     def __init__(
         self,
         name: str = "rest_publisher",

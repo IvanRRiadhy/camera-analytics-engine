@@ -44,6 +44,8 @@ class MQTTPublisher(EventPublisher):
         keepalive: Connection keepalive interval in seconds.
     """
 
+    is_network: bool = True
+
     def __init__(
         self,
         name: str = "mqtt",
