@@ -380,6 +380,145 @@ class TestHealthcheckNdjson(unittest.TestCase):
             lines = [json.loads(line) for line in f if line.strip()]
         self.assertEqual(len(lines), 2)
 
+    def test_healthcheck_status_tracking_and_bool_return(self) -> None:
+        """Test health status values: throttled, sent, failed (return False/raise), no_network, and bool return."""
+        comm_mgr = CommunicationManager.get_instance()
+        comm_mgr.initialize({})
+        comm_mgr.start()
+
+        log_pub = LogPublisher(
+            name="log",
+            log_dir=self.temp_dir,
+            healthcheck_ndjson_filename="health.ndjson",
+        )
+        log_pub.initialize({})
+        log_pub.start()
+        comm_mgr.publisher_manager.register_publisher(log_pub)
+
+        # 1. Success -> status="sent", sent=True; manager return is True (bool)
+        net_pub_success = FakeNetworkPublisher(name="net_success", behavior="success")
+        net_pub_success.initialize({})
+        net_pub_success.start()
+        comm_mgr.publisher_manager.register_publisher(net_pub_success)
+
+        res_succ = comm_mgr.publish_raw("cctv.engine.heartbeat", "engine.heartbeat.e1", {"case": "succ"})
+        self.assertIs(type(res_succ), bool)
+        self.assertTrue(res_succ)
+
+        # 2. Throttled fake network publisher -> status="throttled", sent=False
+        comm_mgr.publisher_manager._publishers.pop("net_success", None)
+        net_pub_throttled = FakeNetworkPublisher(name="net_throttled", behavior="success")
+        net_pub_throttled.publish_interval_seconds = 10.0
+        net_pub_throttled.ignore_change_detection = False
+        net_pub_throttled.initialize({})
+        net_pub_throttled.start()
+        comm_mgr.publisher_manager.register_publisher(net_pub_throttled)
+
+        # First snapshot: delivered so network publisher records last_published_time
+        payload_snap = {"engine_id": "e1", "status": "OK", "plugins": {}}
+        comm_mgr.publish_raw("cctv.analytics", "analytics.runtime.snapshot", payload_snap)
+        # Second immediate snapshot: throttled by interval/change detection -> returns None on network pub
+        res_throt = comm_mgr.publish_raw("cctv.analytics", "analytics.runtime.snapshot", payload_snap)
+        self.assertIs(type(res_throt), bool)
+
+        # 3. Network publisher returns False -> status="failed", sent=False
+        comm_mgr.publisher_manager._publishers.pop("net_throttled", None)
+        net_pub_fail = FakeNetworkPublisher(name="net_fail", behavior="failure")
+        net_pub_fail.initialize({})
+        net_pub_fail.start()
+        comm_mgr.publisher_manager.register_publisher(net_pub_fail)
+
+        res_fail = comm_mgr.publish_raw("cctv.engine.heartbeat", "engine.heartbeat.e1", {"case": "fail"})
+        self.assertIs(type(res_fail), bool)
+
+        # 4. Network publisher raises exception -> status="failed", sent=False
+        comm_mgr.publisher_manager._publishers.pop("net_fail", None)
+        net_pub_raise = FakeNetworkPublisher(name="net_raise", behavior="raise")
+        net_pub_raise.initialize({})
+        net_pub_raise.start()
+        comm_mgr.publisher_manager.register_publisher(net_pub_raise)
+
+        res_raise = comm_mgr.publish_raw("cctv.engine.heartbeat", "engine.heartbeat.e1", {"case": "raise"})
+        self.assertIs(type(res_raise), bool)
+
+        # 5. None configured -> status="no_network", sent=False
+        comm_mgr.publisher_manager._publishers.pop("net_raise", None)
+        res_no_net = comm_mgr.publish_raw("cctv.engine.heartbeat", "engine.heartbeat.e1", {"case": "none"})
+        self.assertIs(type(res_no_net), bool)
+
+        log_pub.flush()
+        comm_mgr.dispose()
+
+        health_file = os.path.join(self.temp_dir, "health.ndjson")
+        with open(health_file, "r", encoding="utf-8") as f:
+            records = [json.loads(line) for line in f if line.strip()]
+
+        # records[0]: succ -> sent=True, status="sent"
+        self.assertEqual(records[0]["payload"]["case"], "succ")
+        self.assertTrue(records[0]["sent"])
+        self.assertEqual(records[0]["status"], "sent")
+
+        # records[1]: first snapshot -> sent=True, status="sent"
+        self.assertTrue(records[1]["sent"])
+        self.assertEqual(records[1]["status"], "sent")
+
+        # records[2]: throttled snapshot -> sent=False, status="throttled"
+        self.assertFalse(records[2]["sent"])
+        self.assertEqual(records[2]["status"], "throttled")
+
+        # records[3]: fail -> sent=False, status="failed"
+        self.assertEqual(records[3]["payload"]["case"], "fail")
+        self.assertFalse(records[3]["sent"])
+        self.assertEqual(records[3]["status"], "failed")
+
+        # records[4]: raise -> sent=False, status="failed"
+        self.assertEqual(records[4]["payload"]["case"], "raise")
+        self.assertFalse(records[4]["sent"])
+        self.assertEqual(records[4]["status"], "failed")
+
+        # records[5]: none configured -> sent=False, status="no_network"
+        self.assertEqual(records[5]["payload"]["case"], "none")
+        self.assertFalse(records[5]["sent"])
+        self.assertEqual(records[5]["status"], "no_network")
+
+    def test_feature_off_manager_return_and_behavior_unchanged(self) -> None:
+        """With healthcheck feature off, manager return is bool and no health file is created."""
+        comm_mgr = CommunicationManager.get_instance()
+        comm_mgr.initialize({})
+        comm_mgr.start()
+
+        log_pub = LogPublisher(
+            name="log",
+            log_dir=self.temp_dir,
+            healthcheck_ndjson_filename=None,
+        )
+        log_pub.initialize({})
+        log_pub.start()
+        comm_mgr.publisher_manager.register_publisher(log_pub)
+
+        net_pub = FakeNetworkPublisher(name="net", behavior="success")
+        net_pub.publish_interval_seconds = 10.0
+        net_pub.ignore_change_detection = False
+        net_pub.initialize({})
+        net_pub.start()
+        comm_mgr.publisher_manager.register_publisher(net_pub)
+
+        res = comm_mgr.publish_raw("cctv.engine.heartbeat", "engine.heartbeat.e1", {"status": "OK"})
+        self.assertIs(type(res), bool)
+        self.assertTrue(res)
+
+        # Network publisher throttles a duplicate snapshot -> returns None, manager return is False (bool)
+        payload_snap = {"engine_id": "e1", "status": "OK", "plugins": {}}
+        res_snap1 = net_pub.publish_raw("cctv.analytics", "analytics.runtime.snapshot", payload_snap)
+        self.assertTrue(res_snap1)
+        res_throt_single = net_pub.publish_raw("cctv.analytics", "analytics.runtime.snapshot", payload_snap)
+        self.assertIsNone(res_throt_single)
+
+        comm_mgr.dispose()
+
+        health_file = os.path.join(self.temp_dir, "health.ndjson")
+        self.assertFalse(os.path.exists(health_file))
+
 
 if __name__ == "__main__":
     unittest.main()

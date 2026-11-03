@@ -207,25 +207,51 @@ class CommunicationManager:
             else:
                 other_publishers.append((pub_name, pub))
 
-        sent = False
+        has_true = False
+        has_none = False
+        has_failed = False
+
         for pub_name, pub in network_publishers:
             try:
                 res = pub.publish_raw(exchange, routing_key, payload_dict, is_snapshot=is_snapshot)
-                if res:
-                    sent = True
+                if res is True:
+                    has_true = True
+                elif res is None:
+                    has_none = True
+                else:
+                    has_failed = True
             except Exception as exc:
+                has_failed = True
                 logger.error("Publisher '%s' publish_raw error: %s", pub_name, exc)
+
+        if not network_publishers:
+            status = "no_network"
+        elif has_true:
+            status = "sent"
+        elif has_none and not has_failed:
+            status = "throttled"
+        else:
+            status = "failed"
+
+        sent = (status == "sent")
 
         other_success = False
         for pub_name, pub in other_publishers:
             try:
-                res = pub.publish_raw(exchange, routing_key, payload_dict, is_snapshot=is_snapshot, sent=sent)
+                res = pub.publish_raw(
+                    exchange,
+                    routing_key,
+                    payload_dict,
+                    is_snapshot=is_snapshot,
+                    sent=sent,
+                    status=status,
+                )
                 if res:
                     other_success = True
             except Exception as exc:
                 logger.error("Publisher '%s' publish_raw error: %s", pub_name, exc)
 
-        return sent or other_success
+        return bool(sent or other_success)
 
     def configure_envelope_privacy(
         self,

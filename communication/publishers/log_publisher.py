@@ -214,6 +214,7 @@ class LogPublisher(EventPublisher):
         routing_key: str,
         payload_dict: Dict[str, Any],
         sent: bool,
+        status: str,
     ) -> None:
         """Write single sanitized healthcheck record to healthcheck NDJSON file."""
         if not self._healthcheck_enabled:
@@ -227,6 +228,7 @@ class LogPublisher(EventPublisher):
                 "exchange": exchange,
                 "routing_key": routing_key,
                 "sent": bool(sent),
+                "status": str(status),
                 "payload": sanitized_payload,
             }
             line = json.dumps(record, separators=(",", ":")) + "\n"
@@ -246,6 +248,7 @@ class LogPublisher(EventPublisher):
         routing_key: str,
         payload_dict: Dict[str, Any],
         sent: Optional[bool] = None,
+        status: Optional[str] = None,
         **kwargs: Any,
     ) -> bool:
         """Write dual outputs: human-readable block + machine-readable NDJSON line, plus optional healthcheck record."""
@@ -256,11 +259,14 @@ class LogPublisher(EventPublisher):
         if self._healthcheck_enabled:
             is_health = any(routing_key.startswith(k) for k in self._healthcheck_routing_keys)
             if is_health:
+                resolved_sent = bool(sent) if sent is not None else False
+                resolved_status = status if status is not None else ("sent" if resolved_sent else "no_network")
                 self._write_healthcheck_record(
                     exchange=exchange,
                     routing_key=routing_key,
                     payload_dict=payload_dict,
-                    sent=bool(sent) if sent is not None else False,
+                    sent=resolved_sent,
+                    status=resolved_status,
                 )
 
         t_start = time.time()

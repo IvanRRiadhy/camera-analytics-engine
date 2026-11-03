@@ -189,7 +189,8 @@ class EventPublisher(ABC):
         payload_dict: Dict[str, Any],
         is_snapshot: Optional[bool] = None,
         sent: Optional[bool] = None,
-    ) -> bool:
+        status: Optional[str] = None,
+    ) -> Optional[bool]:
         """Publish raw payload dictionary with per-publisher interval & independent change detection evaluation."""
         if not self._is_running or not self._enabled:
             return False
@@ -218,21 +219,24 @@ class EventPublisher(ABC):
             # 1. Per-Publisher Interval Check
             last_pub_time = self._last_published_times.get(camera_id, 0.0)
             if (now - last_pub_time) < self.publish_interval_seconds:
-                return False
+                return None
 
             # 2. Independent Change Detection Check
             if not self.ignore_change_detection:
                 sig = self._compute_snapshot_signature(payload_dict)
                 last_sig = self._last_published_signatures.get(camera_id, "")
                 if sig == last_sig:
-                    return False
+                    return None
                 self._last_published_signatures[camera_id] = sig
 
         try:
             try:
-                res = self.on_publish_raw(exchange, routing_key, payload_dict, sent=sent)
+                res = self.on_publish_raw(exchange, routing_key, payload_dict, sent=sent, status=status)
             except TypeError:
-                res = self.on_publish_raw(exchange, routing_key, payload_dict)
+                try:
+                    res = self.on_publish_raw(exchange, routing_key, payload_dict, sent=sent)
+                except TypeError:
+                    res = self.on_publish_raw(exchange, routing_key, payload_dict)
             if res and is_snapshot and not is_healthcheck:
                 self._last_published_times[camera_id] = now
             return res
