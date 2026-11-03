@@ -68,6 +68,9 @@ class FaceMatchConfig:
     score_threshold: float = 0.60  # YuNet face detection confidence threshold (PLACEHOLDER)
     lock_timeout_s: float = 0.05   # Shared inference lock acquisition timeout
     async_inference: bool = False  # Whether to run face inference on a dedicated background thread
+    reembed_interval_s: float = 0.0  # Seconds between re-embeddings for identified tracks (0 = every turn)
+    show_unregistered_label: bool = False  # Whether to display UNREGISTERED PERSON overlay
+    unregistered_min_obs: int = 5  # Minimum below-threshold observations to become UNREGISTERED
 
     # Gate Thresholds (PLACEHOLDERS)
     min_face_px: int = 64          # Minimum face bounding box width in pixels
@@ -137,6 +140,12 @@ class FaceMatchConfig:
             cfg.lock_timeout_s = float(data["lock_timeout_s"])
         if "async_inference" in data:
             cfg.async_inference = bool(data["async_inference"])
+        if "reembed_interval_s" in data:
+            cfg.reembed_interval_s = float(data["reembed_interval_s"])
+        if "show_unregistered_label" in data:
+            cfg.show_unregistered_label = bool(data["show_unregistered_label"])
+        if "unregistered_min_obs" in data:
+            cfg.unregistered_min_obs = int(data["unregistered_min_obs"])
 
         return cfg
 

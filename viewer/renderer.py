@@ -265,13 +265,20 @@ class OverlayRenderer:
                     else:
                         label_text = f"Face #{f_box.track_id}"
 
+                lines = label_text.split("\n") if "\n" in label_text else [label_text]
                 font = cv2.FONT_HERSHEY_SIMPLEX
                 scale = 0.50
                 fthick = 1
+                line_h = 16
 
-                (tw, th), baseline = cv2.getTextSize(label_text, font, scale, fthick)
-                pill_w = tw + 10
-                pill_h = th + 8
+                max_w = 0
+                for line in lines:
+                    (tw, th), baseline = cv2.getTextSize(line, font, scale, fthick)
+                    if tw > max_w:
+                        max_w = tw
+
+                pill_w = max_w + 10
+                pill_h = (len(lines) * line_h) + 8
 
                 if f_box.y1 > pill_h + 6:
                     py1 = f_box.y1 - pill_h - 4
@@ -294,16 +301,18 @@ class OverlayRenderer:
                 cv2.rectangle(canvas, (px1, py1), (px2, py2), color=(20, 20, 20), thickness=-1)
                 cv2.rectangle(canvas, (px1, py1), (px2, py2), color=color, thickness=1)
 
-                cv2.putText(
-                    canvas,
-                    label_text,
-                    (px1 + 5, py1 + th + 3),
-                    font,
-                    scale,
-                    (255, 255, 255),
-                    fthick,
-                    lineType=cv2.LINE_AA,
-                )
+                for idx, line in enumerate(lines):
+                    ty = py1 + 14 + (idx * line_h)
+                    cv2.putText(
+                        canvas,
+                        line,
+                        (px1 + 5, ty),
+                        font,
+                        scale,
+                        (255, 255, 255),
+                        fthick,
+                        lineType=cv2.LINE_AA,
+                    )
 
         # 5b. Render Vehicle License Plate Overlays
         if draw_boxes_allowed and getattr(self.options, "draw_plates", True) and overlay_obj is not None and hasattr(overlay_obj, "plate_boxes") and overlay_obj.plate_boxes:

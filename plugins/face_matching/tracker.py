@@ -57,6 +57,13 @@ class FaceTrack:
         self.identified_margin: float = 0.0
         self.identified_meta: Dict[str, Any] = {}
 
+        # SLICE D: Redundant embedding & Unregistered observation tracking
+        self.last_embed_ts: float = 0.0
+        self.unreg_obs_count: int = 0
+        self.best_similarity: float = 0.0
+        self.has_above_threshold_obs: bool = False
+        self.has_counted_unregistered: bool = False
+
     @property
     def x1(self) -> float:
         return self.bbox[0]

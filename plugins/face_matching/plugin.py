@@ -70,6 +70,8 @@ class FaceMatchingPlugin(BaseAnalyticsPlugin):
             "stride_skipped_frames": 0,
             "async_frames_replaced": 0,
             "async_worker_errors": 0,
+            "embeds_skipped_count": 0,
+            "unregistered_tracks_count": 0,
         }
 
         # Async inference infrastructure
@@ -259,6 +261,12 @@ class FaceMatchingPlugin(BaseAnalyticsPlugin):
             if track.time_since_update != 0:
                 continue  # Not detected on current frame
 
+            # Skip redundant embedding for already-emitted tracks
+            if track.has_emitted and self.config.reembed_interval_s > 0:
+                if (now_ts - getattr(track, "last_embed_ts", 0.0)) < self.config.reembed_interval_s:
+                    self.stats["embeds_skipped_count"] += 1
+                    continue
+
             tw = track.w
             th = track.h
 
@@ -310,6 +318,7 @@ class FaceMatchingPlugin(BaseAnalyticsPlugin):
                         embedding = self.embedder.embed(frame, det_obj)
                         emb_ms = (time.perf_counter() - t0_emb) * 1000.0
                         self._embed_latencies_ms.append(emb_ms)
+                        track.last_embed_ts = now_ts
 
                         # Gallery Match (top 2 distinct persons)
                         candidates = self.gallery.match(embedding, top_k=2)
@@ -333,6 +342,12 @@ class FaceMatchingPlugin(BaseAnalyticsPlugin):
                                 candidate_person_id = None
                             else:
                                 candidate_person_id = top1.person_id
+
+                        track.best_similarity = max(getattr(track, "best_similarity", 0.0), float(top1_score))
+                        if top1_score < self.config.cosine_threshold:
+                            track.unreg_obs_count = getattr(track, "unreg_obs_count", 0) + 1
+                        else:
+                            track.has_above_threshold_obs = True
 
                     finally:
                         SharedFaceModelCache.embedder_inference_lock.release()
@@ -428,8 +443,22 @@ class FaceMatchingPlugin(BaseAnalyticsPlugin):
         """Generate overlay dictionary list from current tracker tracks."""
         active_face_overlays: List[Dict[str, Any]] = []
         for tid, f_track in self.tracker.tracks.items():
+            is_unreg = (
+                self.config.show_unregistered_label
+                and f_track.state != "identified"
+                and getattr(f_track, "unreg_obs_count", 0) >= self.config.unregistered_min_obs
+                and not getattr(f_track, "has_above_threshold_obs", False)
+            )
+
+            if is_unreg and not getattr(f_track, "has_counted_unregistered", False):
+                f_track.has_counted_unregistered = True
+                self.stats["unregistered_tracks_count"] += 1
+
             if f_track.state == "identified":
                 label = f"{f_track.identified_full_name or f_track.identified_person_id} ({f_track.identified_person_id}) {f_track.identified_score:.2f}"
+            elif is_unreg:
+                best_sim = getattr(f_track, "best_similarity", 0.0)
+                label = f"UNREGISTERED PERSON\nclosest match {best_sim:.2f}, needs {self.config.cosine_threshold:.2f}"
             else:
                 if self.config.debug_scores and f_track.identified_score > 0.0:
                     label = f"? {f_track.identified_score:.2f}"
@@ -442,7 +471,9 @@ class FaceMatchingPlugin(BaseAnalyticsPlugin):
                 "label": label,
                 "person_id": f_track.identified_person_id or "",
                 "similarity": f_track.identified_score,
-                "state": f_track.state,
+                "state": "unregistered" if is_unreg else f_track.state,
+                "best_similarity": getattr(f_track, "best_similarity", 0.0),
+                "is_unregistered": is_unreg,
             })
         return active_face_overlays
 
@@ -519,7 +550,7 @@ class FaceMatchingPlugin(BaseAnalyticsPlugin):
                 det_lat_str = self._format_latencies(self._detect_latencies_ms)
                 emb_lat_str = self._format_latencies(self._embed_latencies_ms)
                 logger.info(
-                    "[Plugin:Face Matching Stats] Detections=%d | Emitted=%d | Small=%d | LowQ=%d | BelowTh=%d | LowMargin=%d | Unknown=%d | DetectLatency=[%s] | EmbedLatency=[%s] | AsyncReplaced=%d | WorkerBusy=%.1f%%",
+                    "[Plugin:Face Matching Stats] Detections=%d | Emitted=%d | Small=%d | LowQ=%d | BelowTh=%d | LowMargin=%d | Unknown=%d | DetectLatency=[%s] | EmbedLatency=[%s] | AsyncReplaced=%d | WorkerBusy=%.1f%% | EmbedsSkipped=%d | Unregistered=%d",
                     self.stats["faces_detected"],
                     self.stats["events_emitted"],
                     self.stats["skipped_too_small"],
@@ -531,6 +562,8 @@ class FaceMatchingPlugin(BaseAnalyticsPlugin):
                     emb_lat_str,
                     self.stats["async_frames_replaced"],
                     worker_busy_pct,
+                    self.stats["embeds_skipped_count"],
+                    self.stats["unregistered_tracks_count"],
                 )
 
         except Exception as exc:
@@ -572,7 +605,7 @@ class FaceMatchingPlugin(BaseAnalyticsPlugin):
         det_lat_str = self._format_latencies(self._detect_latencies_ms)
         emb_lat_str = self._format_latencies(self._embed_latencies_ms)
         logger.info(
-            "[Plugin:Face Matching Shutdown Stats] Processed=%d | Detections=%d | Emitted=%d | Small=%d | LowQ=%d | BelowTh=%d | LowMargin=%d | DetectLatency=[%s] | EmbedLatency=[%s] | AsyncReplaced=%d",
+            "[Plugin:Face Matching Shutdown Stats] Processed=%d | Detections=%d | Emitted=%d | Small=%d | LowQ=%d | BelowTh=%d | LowMargin=%d | DetectLatency=[%s] | EmbedLatency=[%s] | AsyncReplaced=%d | EmbedsSkipped=%d | Unregistered=%d",
             self.stats["frames_processed"],
             self.stats["faces_detected"],
             self.stats["events_emitted"],
@@ -583,6 +616,8 @@ class FaceMatchingPlugin(BaseAnalyticsPlugin):
             det_lat_str,
             emb_lat_str,
             self.stats["async_frames_replaced"],
+            self.stats["embeds_skipped_count"],
+            self.stats["unregistered_tracks_count"],
         )
 
         SharedFaceModelCache.get_instance().release()
