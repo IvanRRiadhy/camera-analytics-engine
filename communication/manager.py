@@ -183,35 +183,47 @@ class CommunicationManager:
         if not self._is_running or self._stop_event.is_set():
             return False
 
+        has_healthcheck = any(
+            getattr(pub, "_healthcheck_enabled", False)
+            for pub in self._publisher_manager.publishers.values()
+        )
+
+        if not has_healthcheck:
+            success = False
+            for pub_name, pub in self._publisher_manager.publishers.items():
+                try:
+                    res = pub.publish_raw(exchange, routing_key, payload_dict, is_snapshot=is_snapshot)
+                    if res:
+                        success = True
+                except Exception as exc:
+                    logger.error("Publisher '%s' publish_raw error: %s", pub_name, exc)
+            return success
+
         network_publishers = []
         other_publishers = []
         for pub_name, pub in self._publisher_manager.publishers.items():
-            if (
-                getattr(pub, "is_network", False)
-                or pub_name.lower() in ("rabbitmq", "mqtt", "rest", "http", "network")
-                or pub.__class__.__name__ in ("RabbitMQPublisher", "MQTTPublisher", "RestPublisher")
-            ):
-                network_publishers.append(pub)
+            if getattr(pub, "is_network", False):
+                network_publishers.append((pub_name, pub))
             else:
-                other_publishers.append(pub)
+                other_publishers.append((pub_name, pub))
 
         sent = False
-        for pub in network_publishers:
+        for pub_name, pub in network_publishers:
             try:
                 res = pub.publish_raw(exchange, routing_key, payload_dict, is_snapshot=is_snapshot)
                 if res:
                     sent = True
             except Exception as exc:
-                logger.error("Publisher '%s' publish_raw error: %s", pub.name, exc)
+                logger.error("Publisher '%s' publish_raw error: %s", pub_name, exc)
 
         other_success = False
-        for pub in other_publishers:
+        for pub_name, pub in other_publishers:
             try:
                 res = pub.publish_raw(exchange, routing_key, payload_dict, is_snapshot=is_snapshot, sent=sent)
                 if res:
                     other_success = True
             except Exception as exc:
-                logger.error("Publisher '%s' publish_raw error: %s", pub.name, exc)
+                logger.error("Publisher '%s' publish_raw error: %s", pub_name, exc)
 
         return sent or other_success
 

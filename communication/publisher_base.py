@@ -195,12 +195,9 @@ class EventPublisher(ABC):
             return False
 
         # Determine if payload is an analytics snapshot subject to change detection and throttling
-        health_keys = getattr(
-            self,
-            "_healthcheck_routing_keys",
-            ["engine.heartbeat.", "analytics.runtime.snapshot", "engine.register."],
+        is_healthcheck = getattr(self, "_healthcheck_enabled", False) and any(
+            routing_key.startswith(k) for k in getattr(self, "_healthcheck_routing_keys", [])
         )
-        is_healthcheck = any(routing_key.startswith(k) for k in health_keys)
 
         if is_snapshot is None:
             is_telemetry = (
@@ -209,8 +206,9 @@ class EventPublisher(ABC):
                 or "command" in exchange.lower()
                 or "heartbeat" in routing_key.lower()
                 or "register" in routing_key.lower()
-                or is_healthcheck
             )
+            if is_healthcheck:
+                is_telemetry = True
             is_snapshot = not is_telemetry and ("plugins" in payload_dict or "snapshot" in routing_key.lower())
 
         camera_id = str(payload_dict.get("cameraId") or payload_dict.get("camera_id") or "default_camera")

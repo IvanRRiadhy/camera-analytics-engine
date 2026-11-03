@@ -290,6 +290,96 @@ class TestHealthcheckNdjson(unittest.TestCase):
 
         self.assertEqual(len(lines), 10, "Expected all 10 rapid messages to be recorded without deduplication or throttling")
 
+    def test_feature_off_runtime_snapshot_throttled_and_change_detected_by_fake_network_publisher(self) -> None:
+        """When healthcheck feature is off, runtime snapshot is throttled & change-detected by network publisher."""
+        net_pub = FakeNetworkPublisher(name="net_pub", enabled=True, behavior="success")
+        net_pub.publish_interval_seconds = 10.0
+        net_pub.ignore_change_detection = False
+        net_pub.initialize({})
+        net_pub.start()
+
+        payload = {"engine_id": "engine_1", "status": "OK", "plugins": {}}
+        # First call succeeds
+        res1 = net_pub.publish_raw("cctv.analytics", "analytics.runtime.snapshot", payload)
+        self.assertTrue(res1)
+
+        # Immediate identical second call must be throttled / change-detected
+        res2 = net_pub.publish_raw("cctv.analytics", "analytics.runtime.snapshot", payload)
+        self.assertFalse(res2)
+        net_pub.stop()
+
+    def test_feature_off_publishers_called_in_insertion_order(self) -> None:
+        """When healthcheck feature is off, publishers are dispatched in exact insertion order."""
+        call_order: list[str] = []
+
+        class OrderTrackingPublisher(EventPublisher):
+            def __init__(self, name: str, is_net: bool) -> None:
+                super().__init__(name=name, enabled=True)
+                self.is_network = is_net
+
+            def publish(self, event: Any, serialized_payload: str) -> bool:
+                return True
+
+            def on_publish_raw(self, exchange: str, routing_key: str, payload_dict: Dict[str, Any], **kwargs: Any) -> bool:
+                call_order.append(self.name)
+                return True
+
+        mgr = CommunicationManager()
+        mgr._is_running = True
+
+        pub_a = OrderTrackingPublisher(name="pub_local_a", is_net=False)
+        pub_b = OrderTrackingPublisher(name="pub_net_b", is_net=True)
+        pub_c = OrderTrackingPublisher(name="pub_local_c", is_net=False)
+
+        for p in (pub_a, pub_b, pub_c):
+            p.initialize({})
+            p.start()
+            mgr._publisher_manager.publishers[p.name] = p
+
+        mgr.publish_raw("cctv.engine.heartbeat", "engine.heartbeat.e1", {"status": "OK"})
+        self.assertEqual(call_order, ["pub_local_a", "pub_net_b", "pub_local_c"])
+        mgr.stop()
+
+    def test_feature_on_health_keys_bypass_throttling_only_on_enabled_log_publisher(self) -> None:
+        """When healthcheck feature is on, health keys bypass throttling only on the enabled log publisher."""
+        net_pub = FakeNetworkPublisher(name="net_pub", enabled=True, behavior="success")
+        net_pub.publish_interval_seconds = 10.0
+        net_pub.ignore_change_detection = False
+        net_pub.initialize({})
+        net_pub.start()
+
+        log_pub = LogPublisher(
+            log_dir=self.temp_dir,
+            healthcheck_ndjson_filename="health.ndjson",
+            publish_interval_seconds=10.0,
+            ignore_change_detection=False,
+        )
+        log_pub.initialize({})
+        log_pub.start()
+
+        payload = {"engine_id": "engine_1", "status": "OK", "plugins": {}}
+
+        # First call: both succeed
+        net_res1 = net_pub.publish_raw("cctv.analytics", "analytics.runtime.snapshot", payload)
+        log_res1 = log_pub.publish_raw("cctv.analytics", "analytics.runtime.snapshot", payload)
+        self.assertTrue(net_res1)
+        self.assertTrue(log_res1)
+
+        # Immediate second call: net_pub is throttled (returns False), log_pub bypasses throttling (returns True)
+        net_res2 = net_pub.publish_raw("cctv.analytics", "analytics.runtime.snapshot", payload)
+        log_res2 = log_pub.publish_raw("cctv.analytics", "analytics.runtime.snapshot", payload)
+        self.assertFalse(net_res2, "Network publisher without _healthcheck_enabled must be throttled")
+        self.assertTrue(log_res2, "Log publisher with _healthcheck_enabled must bypass throttling")
+
+        net_pub.stop()
+        log_pub.flush()
+        log_pub.stop()
+
+        health_file = os.path.join(self.temp_dir, "health.ndjson")
+        with open(health_file, "r", encoding="utf-8") as f:
+            lines = [json.loads(line) for line in f if line.strip()]
+        self.assertEqual(len(lines), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

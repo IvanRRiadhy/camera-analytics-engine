@@ -89,7 +89,7 @@ class LogPublisher(EventPublisher):
         self._healthcheck_handle: Optional[TextIO] = None
         self._healthcheck_lock = threading.Lock()
         self._healthcheck_error_logged = False
-        self._healthcheck_enabled = bool(self._healthcheck_ndjson_filename)
+        self._healthcheck_enabled = False
 
     def on_initialize(self, config: Dict[str, Any]) -> None:
         """Initialize log publisher settings from config dict."""
@@ -104,7 +104,7 @@ class LogPublisher(EventPublisher):
 
         if "healthcheck_ndjson_filename" in config:
             self._healthcheck_ndjson_filename = config["healthcheck_ndjson_filename"]
-            self._healthcheck_enabled = bool(self._healthcheck_ndjson_filename)
+            self._healthcheck_enabled = False
             self._healthcheck_path = (
                 self._log_dir / self._healthcheck_ndjson_filename if self._healthcheck_ndjson_filename else None
             )
@@ -120,7 +120,8 @@ class LogPublisher(EventPublisher):
 
     def _open_healthcheck_handle(self) -> None:
         """Open healthcheck file handle in 'w' mode (truncated) once at start."""
-        if not self._healthcheck_enabled or not self._healthcheck_path:
+        if not self._healthcheck_ndjson_filename or not self._healthcheck_path:
+            self._healthcheck_enabled = False
             return
 
         with self._healthcheck_lock:
@@ -130,9 +131,11 @@ class LogPublisher(EventPublisher):
                 except Exception:
                     pass
                 self._healthcheck_handle = None
+            self._healthcheck_enabled = False
 
             try:
                 self._healthcheck_handle = open(self._healthcheck_path, mode="w", encoding="utf-8")
+                self._healthcheck_enabled = True
             except Exception as exc:
                 self._healthcheck_enabled = False
                 if not self._healthcheck_error_logged:
@@ -379,3 +382,4 @@ class LogPublisher(EventPublisher):
                 except Exception:
                     pass
                 self._healthcheck_handle = None
+            self._healthcheck_enabled = False
