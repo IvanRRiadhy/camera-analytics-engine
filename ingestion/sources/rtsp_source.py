@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 import cv2
 
 from camera_analytics.ingestion.sources.base import StreamPacket, VideoSource
+from camera_analytics.utils.url_sanitizer import redact_rtsp_url
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +33,14 @@ class RTSPSource(VideoSource):
             p.get("read_timeout_sec", p.get("rtsp_read_timeout_sec", 5.0))
         )
         self._tcp_precheck_timeout_sec = float(p.get("tcp_precheck_timeout_sec", 2.0))
+
+    @property
+    def uri(self) -> str:
+        """Sanitized stream or resource URI."""
+        return redact_rtsp_url(self._uri)
+
+    def __repr__(self) -> str:
+        return f"RTSPSource(uri={redact_rtsp_url(self._uri)!r})"
 
     def _tcp_precheck(self) -> bool:
         """Perform a fast TCP socket reachability check before invoking FFmpeg."""
@@ -54,7 +63,7 @@ class RTSPSource(VideoSource):
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             logger.warning(
                 "RTSPSource: TCP pre-check failed for '%s' (%s:%s, timeout=%.1fs, elapsed=%.0fms): %s",
-                self._uri,
+                redact_rtsp_url(self._uri),
                 host,
                 port,
                 self._tcp_precheck_timeout_sec,
@@ -90,14 +99,14 @@ class RTSPSource(VideoSource):
                 except Exception as b_exc:
                     logger.debug("RTSPSource: Failed to set CAP_PROP_BUFFERSIZE: %s", b_exc)
                 self._is_open = True
-                logger.info("RTSPSource: Successfully connected to RTSP stream '%s'", self._uri)
+                logger.info("RTSPSource: Successfully connected to RTSP stream '%s'", redact_rtsp_url(self._uri))
                 return True
             else:
-                logger.warning("RTSPSource: Failed to open RTSP stream '%s'", self._uri)
+                logger.warning("RTSPSource: Failed to open RTSP stream '%s'", redact_rtsp_url(self._uri))
                 self._is_open = False
                 return False
         except Exception as exc:
-            logger.error("RTSPSource: OpenCV exception opening RTSP '%s': %s", self._uri, exc)
+            logger.error("RTSPSource: OpenCV exception opening RTSP '%s': %s", redact_rtsp_url(self._uri), exc)
             self._is_open = False
             return False
 
@@ -125,4 +134,4 @@ class RTSPSource(VideoSource):
                 pass
             self._cap = None
         self._is_open = False
-        logger.info("RTSPSource: Closed RTSP stream '%s'", self._uri)
+        logger.info("RTSPSource: Closed RTSP stream '%s'", redact_rtsp_url(self._uri))
