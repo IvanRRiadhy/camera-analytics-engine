@@ -91,14 +91,14 @@ class StandaloneConfigurationProvider(ConfigurationProvider):
         # Version Metadata
         schema_version = raw_data.get("schema_version", "2.0.0")
 
-        app_id = resolve_application_id(config=raw_data, mode="standalone")
+        app_id = resolve_application_id(config=raw_data, mode=engine_dict.get("mode", "standalone"))
 
         # 1. Engine Configuration
         engine_cfg = EngineConfig(
             engine_id=engine_dict.get("engine_id", "engine_standalone_01"),
             node_id=engine_dict.get("node_id", "standalone_node"),
             hostname=engine_dict.get("hostname", "localhost"),
-            mode="standalone",
+            mode=engine_dict.get("mode", "standalone"),
             log_level=engine_dict.get("log_level", "INFO"),
             schema_version=schema_version,
             application_id=app_id,
