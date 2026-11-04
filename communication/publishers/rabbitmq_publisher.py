@@ -123,7 +123,7 @@ class RabbitMQPublisher(EventPublisher):
                 self.set_state(PublisherHealthState.FAILED, f"Connection error: {exc}")
                 logger.error("RabbitMQPublisher '%s' failed to connect: %s", self.name, exc)
 
-    def publish_raw(self, exchange: str, routing_key: str, payload_dict: dict[str, Any]) -> bool:
+    def on_publish_raw(self, exchange: str, routing_key: str, payload_dict: dict[str, Any], **kwargs: Any) -> bool:
         """Publish a raw payload dictionary to a specific exchange and routing key with thread safety."""
         if not self._is_running or not self._enabled:
             return False
