@@ -75,6 +75,12 @@ class InferencePipeline:
         )
         self._module_settings = module_settings or {}
 
+        # Optional ZoneEventAggregator (off by default)
+        from camera_analytics.analytics.zone_events import ZoneEventAggregator, ZoneEventsConfig
+        ze_cfg_dict = self._module_settings.get("zone_events", {})
+        self._zone_events_config = ZoneEventsConfig.from_dict(ze_cfg_dict)
+        self._zone_events_aggregator = ZoneEventAggregator(self._zone_events_config) if self._zone_events_config.enabled else None
+
         # Instantiate per-pipeline HumanRuntime facade
         from camera_analytics.core.human.runtime import HumanRuntime
         self._human_runtime = HumanRuntime()
@@ -204,6 +210,34 @@ class InferencePipeline:
             context.plugin_repository = self._aggregator.repository
 
         # 2. Execute Dynamic Plugin Framework with SharedAnalyticsContext
+        if self._zone_events_aggregator is not None:
+            now_ts = float(context.timestamp_utc if isinstance(context.timestamp_utc, (int, float)) else time.time())
+            cam_id = self._camera.camera_id
+            active_tids = {int(t["track_id"]) for t in context.tracks if isinstance(t, dict) and "track_id" in t}
+
+            # Feed spatial observations
+            sp_snap = getattr(context, "spatial_snapshot", None)
+            if sp_snap is not None:
+                for tid, sp_state in getattr(sp_snap, "track_states", {}).items():
+                    for zone_obj in getattr(sp_snap, "active_zones", []):
+                        z_id = zone_obj.id
+                        is_inside = z_id in sp_state.active_zone_ids
+                        self._zone_events_aggregator.process_observation(
+                            camera_id=cam_id,
+                            roi_id=z_id,
+                            track_id=tid,
+                            timestamp_s=now_ts,
+                            inside=is_inside,
+                        )
+
+            # Prune vanished tracks
+            self._zone_events_aggregator.process_active_tracks(
+                camera_id=cam_id,
+                current_active_track_ids=active_tids,
+                timestamp_s=now_ts,
+            )
+            setattr(context, "visit_ledger", self._zone_events_aggregator.ledger)
+
         plugin_events = self._plugin_manager.process(context)
 
         # 3. Publish events to CommunicationManager if generated
