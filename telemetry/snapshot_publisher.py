@@ -15,6 +15,7 @@ from typing import Any, Optional
 
 from camera_analytics.communication.manager import CommunicationManager
 from camera_analytics.orchestration.pipeline_coordinator import PipelineCoordinator
+from camera_analytics.utils.url_sanitizer import redact_rtsp_url
 
 logger = logging.getLogger(__name__)
 
@@ -155,7 +156,7 @@ class RuntimeSnapshotPublisher:
                 "engineId": self.engine_id,
                 "cameraId": str(cam_id),
                 "cameraName": getattr(cam, "name", "Default Camera"),
-                "streamUri": stream_uri,
+                "streamUri": redact_rtsp_url(stream_uri),
                 "timestamp": now_iso,
                 "peopleCount": people_count,
                 "queueLength": queue_length,
@@ -175,7 +176,7 @@ class RuntimeSnapshotPublisher:
                 published_count += 1
                 logger.info(
                     "[RuntimeSnapshotPublisher] Published 1Hz Snapshot for Camera '%s' (%s) -> People: %d, Queue: %d, Loitering: %d",
-                    cam.name, stream_uri, people_count, queue_length, loitering_count
+                    cam.name, redact_rtsp_url(stream_uri), people_count, queue_length, loitering_count
                 )
 
         return published_count
