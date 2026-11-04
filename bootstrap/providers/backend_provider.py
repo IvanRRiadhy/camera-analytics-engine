@@ -167,7 +167,7 @@ class BackendConfigurationProvider(ConfigurationProvider):
         )
 
         rmq_user = os.getenv("RABBITMQ_USER") or os.getenv("RABBITMQ_USERNAME")
-        rmq_pass = os.getenv("RABBITMQ_PASSWORD")
+        rmq_pass = os.getenv("RABBITMQ_PASSWORD") or os.getenv("RABBITMQ_PASS")
         if not rmq_user or not rmq_pass:
             raise RuntimeError("Missing required RabbitMQ credentials in environment (RABBITMQ_USER, RABBITMQ_PASSWORD) in enterprise mode.")
 
@@ -187,6 +187,23 @@ class BackendConfigurationProvider(ConfigurationProvider):
                         "vhost": rmq_vhost,
                         "username": rmq_user,
                         "password": rmq_pass,
+                    },
+                ),
+                PublisherEntryConfig(
+                    publisher_type="log",
+                    name="log",
+                    enabled=True,
+                    settings={
+                        "log_dir": "logs",
+                        "human_filename": "analytics.log",
+                        "ndjson_filename": "analytics.ndjson",
+                        "healthcheck_ndjson_filename": "healthcheck.ndjson",
+                        "healthcheck_routing_keys": [
+                            "engine.heartbeat.",
+                            "analytics.runtime.snapshot",
+                            "analytics.snapshot",
+                            "engine.register.",
+                        ],
                     },
                 ),
             )
