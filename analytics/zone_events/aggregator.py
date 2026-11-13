@@ -472,6 +472,7 @@ class ZoneEventAggregator:
                 emitted_events.extend(close_events)
             else:
                 self._active_states.pop(key, None)
+            self._dispatch_events(emitted_events)
             return emitted_events
 
         if effective_inside:

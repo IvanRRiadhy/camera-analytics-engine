@@ -87,11 +87,10 @@ class InferencePipeline:
 
         self._zone_visit_publisher: Optional[ZoneVisitPublisher] = None
         if self._zone_events_config.enabled and self._zone_events_config.publish.enabled:
-            comm_mgr = kwargs.get("comm_manager") or self._comm_manager
+            comm_mgr = self._comm_manager
 
             resolved_engine_id = (
-                kwargs.get("engine_id")
-                or self._module_settings.get("engine_id")
+                self._module_settings.get("engine_id")
                 or getattr(getattr(comm_mgr, "_envelope_v1", None), "instance_id", None)
                 or "engine_standalone_01"
             )

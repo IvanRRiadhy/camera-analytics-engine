@@ -45,8 +45,9 @@ class RabbitMQPublisher(EventPublisher):
         vhost: str = "cctv_vhost",
         username: Optional[str] = None,
         password: Optional[str] = None,
+        **kwargs: Any,
     ) -> None:
-        super().__init__(name=name, enabled=enabled)
+        super().__init__(name=name, enabled=enabled, **kwargs)
         self._host = host
         self._port = port
         self._vhost = vhost
