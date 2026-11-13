@@ -116,7 +116,7 @@ def test_reenter_after_grace_two_visits():
 
 
 def test_track_ending_while_inside_closed_with_reason():
-    """A track that disappears from the tracker while inside closes visit with reason 'track_ended'."""
+    """A track that disappears from the tracker while inside closes visit with reason 'grace_expired' once grace expires."""
     cfg = ZoneEventsConfig(
         enabled=True,
         min_persistence_s=1.0,
@@ -131,16 +131,21 @@ def test_track_ending_while_inside_closed_with_reason():
     agg.process_observation("cam_01", "zone_b", track_id=42, timestamp_s=8.0, inside=True)
     assert agg.active_visits_count == 1
 
-    # Track 42 disappears in frame at t=8.5
-    evts_vanish = agg.process_active_tracks("cam_01", current_active_track_ids=set(), timestamp_s=8.5)
+    # Track 42 disappears in frame at t=8.5 (stays open in pending-exit during exit_grace_s)
+    evts_pending = agg.process_active_tracks("cam_01", current_active_track_ids=set(), timestamp_s=8.5)
+    assert len(evts_pending) == 0
+    assert agg.active_visits_count == 1
+
+    # At t=10.6, exit grace (2.0s) has expired -> closes with 'grace_expired' and t_out = last seen inside (8.0)
+    evts_vanish = agg.process_active_tracks("cam_01", current_active_track_ids=set(), timestamp_s=10.6)
     assert len(evts_vanish) == 1
     assert evts_vanish[0].action == ZoneEventAction.EXIT
-    assert evts_vanish[0].visit.close_reason == "track_ended"
+    assert evts_vanish[0].visit.close_reason == "grace_expired"
     assert evts_vanish[0].visit.t_out == 8.0
     assert evts_vanish[0].visit.dwell_s == 3.0  # 8.0 - 5.0
     assert agg.active_visits_count == 0
     assert len(agg.ledger) == 1
-    assert agg.ledger[0].close_reason == "track_ended"
+    assert agg.ledger[0].close_reason == "grace_expired"
 
 
 def test_two_tracks_in_one_zone_independent():
@@ -195,8 +200,9 @@ def test_two_cameras_with_same_roi_id_kept_separate():
 
     assert agg.active_visits_count == 2
 
-    # Cam A track 5 ends
-    evts = agg.process_active_tracks("cam_A", current_active_track_ids=set(), timestamp_s=2.0)
+    # Cam A track 5 ends (disappears at t=2.0, grace of 2.0s expires at t=4.1)
+    agg.process_active_tracks("cam_A", current_active_track_ids=set(), timestamp_s=2.0)
+    evts = agg.process_active_tracks("cam_A", current_active_track_ids=set(), timestamp_s=4.1)
     assert len(evts) == 1
     assert evts[0].visit.camera_id == "cam_A"
     assert evts[0].visit.roi_id == "roi_101"

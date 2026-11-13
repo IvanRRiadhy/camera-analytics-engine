@@ -71,8 +71,8 @@ class GenericPluginState:
 @dataclass(frozen=True, slots=True)
 class PeopleCountingState:
     current: int
-    entered: int
-    exited: int
+    entered: Optional[int] = None
+    exited: Optional[int] = None
 
 
 @dataclass(frozen=True, slots=True)

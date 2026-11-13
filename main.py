@@ -422,6 +422,10 @@ def main(max_run_sec: Optional[float] = None) -> int:
                 logger.error("[-] All %d execution worker(s) reached FAILED state. Exiting.", len(execution_workers))
                 all_workers_failed = True
                 break
+
+            if execution_workers and all(ew.state in (PipelineState.STOPPED, PipelineState.FAILED) for ew in execution_workers):
+                logger.info("[+] All %d execution worker(s) stopped/completed cleanly. Exiting loop.", len(execution_workers))
+                break
             if viewer_provider is not None:
                 # Render live view for each camera pipeline
                 for i, pipe_inst in enumerate(pipelines):
@@ -486,6 +490,17 @@ def main(max_run_sec: Optional[float] = None) -> int:
     # STAGE 2: Stop AI Execution Workers (Pipeline Execution Workers)
     for ew in execution_workers:
         ew.stop()
+
+    for i, ew in enumerate(execution_workers):
+        rw = reader_workers[i] if i < len(reader_workers) else None
+        cam_id = rw.camera_id if rw else "unknown"
+        f_read = rw.metrics.total_frames_read if rw else 0
+        f_dropped = rw.metrics.frame_drop_count if rw else 0
+        f_proc = ew.total_processed_frames
+        logger.info(
+            "Replay end-of-run [camera=%s, pipeline=%s]: frames_read=%d, frames_processed=%d, frames_dropped=%d",
+            cam_id, ew.pipeline_id, f_read, f_proc, f_dropped
+        )
 
     # STAGE 3: Stop Pipeline Coordinator Sessions
     coordinator.stop_all_pipelines()

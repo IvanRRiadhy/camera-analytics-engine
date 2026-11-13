@@ -34,6 +34,10 @@ class VideoReader:
     def is_open(self) -> bool:
         return self._source.is_open
 
+    @property
+    def is_eof(self) -> bool:
+        return bool(getattr(self._source, "is_eof", False))
+
     def open(self) -> bool:
         """Open underlying stream source."""
         return self._source.open()

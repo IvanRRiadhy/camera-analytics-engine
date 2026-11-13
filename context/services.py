@@ -292,6 +292,7 @@ class ContextBuilder:
         pipeline_id: str = "pipeline_default",
         engine_instance_id: str = "engine_edge_01",
         zones: Optional[list[Any]] = None,
+        timestamp_utc: Optional[float] = None,
     ) -> SharedAnalyticsContext:
         ctx = SharedAnalyticsContext(
             frame=frame,
@@ -300,7 +301,8 @@ class ContextBuilder:
             camera_name=camera_name,
             pipeline_id=pipeline_id,
             engine_instance_id=engine_instance_id,
-            zones=zones or []
+            zones=zones or [],
+            timestamp_utc=timestamp_utc if timestamp_utc is not None else time.time(),
         )
 
         # 1. Detection Stage

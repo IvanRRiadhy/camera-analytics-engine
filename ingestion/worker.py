@@ -208,6 +208,9 @@ class ReaderWorker:
 
             frame = self._reader.read_frame(self._pipeline_id, self._camera_id)
             if frame is None:
+                if getattr(self._reader, "is_eof", False):
+                    logger.info("ReaderWorker[%s]: Stream EOF reached (loop=False). Stopping reader cleanly without reconnect.", self._pipeline_id)
+                    break
                 logger.warning("ReaderWorker[%s]: Read None frame or stream EOF.", self._pipeline_id)
                 self._handle_reconnect()
                 continue
@@ -223,18 +226,29 @@ class ReaderWorker:
             if not pushed_clean:
                 self._hooks.trigger_buffer_overflow(self._pipeline_id)
 
-            # Enqueue in FrameQueue for AI Consumer (non-blocking put for drop_oldest / RTSP)
-            timeout_val = 0.0 if self._queue.overflow == "drop_oldest" else 0.01
-            prev_drops = self._queue.drop_count
-            enqueued = self._queue.put(frame, timeout=timeout_val)
-            if not enqueued:
-                with self._lock:
-                    self._metrics.frame_drop_count += 1
-                self._hooks.trigger_queue_full(self._pipeline_id)
-            elif self._queue.drop_count > prev_drops:
-                with self._lock:
-                    self._metrics.frame_drop_count = self._queue.drop_count
-                self._hooks.trigger_queue_full(self._pipeline_id)
+            # Enqueue in FrameQueue for AI Consumer
+            src_params = getattr(getattr(self._reader, "source", None), "params", {}) or {}
+            is_lossless = bool(src_params.get("lossless", False))
+
+            if is_lossless:
+                enqueued = self._queue.put(frame, block_lossless=True, stop_event=self._stop_event)
+                if not enqueued and not self._stop_event.is_set():
+                    with self._lock:
+                        self._metrics.frame_drop_count += 1
+                    self._hooks.trigger_queue_full(self._pipeline_id)
+            else:
+                # Non-blocking put for drop_oldest / RTSP
+                timeout_val = 0.0 if self._queue.overflow == "drop_oldest" else 0.01
+                prev_drops = self._queue.drop_count
+                enqueued = self._queue.put(frame, timeout=timeout_val)
+                if not enqueued:
+                    with self._lock:
+                        self._metrics.frame_drop_count += 1
+                    self._hooks.trigger_queue_full(self._pipeline_id)
+                elif self._queue.drop_count > prev_drops:
+                    with self._lock:
+                        self._metrics.frame_drop_count = self._queue.drop_count
+                    self._hooks.trigger_queue_full(self._pipeline_id)
 
             self._hooks.trigger_frame_produced(frame)
 

@@ -47,6 +47,11 @@ class VideoSource(ABC):
         return self._uri
 
     @property
+    def params(self) -> dict[str, Any]:
+        """Source configuration parameters dictionary."""
+        return self._params
+
+    @property
     def is_open(self) -> bool:
         """Whether source stream is open."""
         return self._is_open

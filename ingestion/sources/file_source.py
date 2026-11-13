@@ -23,10 +23,47 @@ class VideoFileSource(VideoSource):
         super().__init__(uri=uri, params=params)
         self._cap: Optional[cv2.VideoCapture] = None
         self._packet_count = 0
+        self._is_eof = False
+        self._fps = 25.0
+        self._first_pts: Optional[float] = None
+        self._first_wall_clock: Optional[float] = None
+
+    @property
+    def is_eof(self) -> bool:
+        return self._is_eof
+
+    def _compute_pts(self) -> float:
+        """Compute presentation timestamp (PTS) in seconds for video file source."""
+        base_ts = float(self._params.get("base_timestamp", 0.0)) if self._params else 0.0
+        pos_msec = self._cap.get(cv2.CAP_PROP_POS_MSEC) if self._cap is not None else None
+        fps = getattr(self, "_fps", 25.0) or 25.0
+        if pos_msec is not None and pos_msec > 0:
+            return base_ts + (pos_msec / 1000.0)
+        return base_ts + (max(0, self._packet_count - 1) / fps)
+
+    def _apply_realtime_pacing(self, pts: float) -> None:
+        """Pace reads according to video PTS if pace_realtime is enabled."""
+        if not self._params or not self._params.get("pace_realtime", False):
+            return
+        if self._first_pts is None or self._first_wall_clock is None:
+            self._first_pts = pts
+            self._first_wall_clock = time.perf_counter()
+            return
+        expected_delay = pts - self._first_pts
+        actual_delay = time.perf_counter() - self._first_wall_clock
+        sleep_s = expected_delay - actual_delay
+        if 0.0 < sleep_s < 10.0:
+            time.sleep(sleep_s)
+        elif sleep_s < -5.0:
+            self._first_pts = pts
+            self._first_wall_clock = time.perf_counter()
 
     def open(self) -> bool:
         if self._is_open and self._cap is not None:
             return True
+        self._is_eof = False
+        self._first_pts = None
+        self._first_wall_clock = None
 
         # Check if URI is integer webcam index (e.g. "0" or 0)
         is_webcam = False
@@ -43,7 +80,14 @@ class VideoFileSource(VideoSource):
             self._cap = cv2.VideoCapture(dev_idx if is_webcam else self._uri)
             if self._cap.isOpened():
                 self._is_open = True
-                logger.info("VideoFileSource: Successfully opened video source '%s'", self._uri)
+                fps_val = self._cap.get(cv2.CAP_PROP_FPS)
+                if fps_val is not None and fps_val > 0:
+                    self._fps = float(fps_val)
+                elif self._params and "fps" in self._params and float(self._params["fps"]) > 0:
+                    self._fps = float(self._params["fps"])
+                else:
+                    self._fps = 25.0
+                logger.info("VideoFileSource: Successfully opened video source '%s' (fps=%.2f)", self._uri, self._fps)
                 return True
             else:
                 logger.warning("VideoFileSource: Failed to open video source '%s'", self._uri)
@@ -70,13 +114,19 @@ class VideoFileSource(VideoSource):
                 ret, frame = self._cap.read()
                 if ret and frame is not None:
                     self._packet_count += 1
-                    return StreamPacket(payload=frame, is_eof=False, timestamp=time.time())
+                    pts = self._compute_pts()
+                    self._first_pts = pts
+                    self._first_wall_clock = time.perf_counter()
+                    return StreamPacket(payload=frame, is_eof=False, timestamp=pts)
+            self._is_eof = True
             return StreamPacket(payload=None, is_eof=True)
 
         self._packet_count += 1
+        pts = self._compute_pts()
+        self._apply_realtime_pacing(pts)
         return StreamPacket(
             payload=frame,
-            timestamp=time.time(),
+            timestamp=pts,
             packet_index=self._packet_count,
             is_eof=False,
             metadata={"source_type": "file", "uri": self._uri},

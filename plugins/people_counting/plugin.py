@@ -35,21 +35,61 @@ class PeopleCountingPlugin(BaseAnalyticsPlugin):
         # Update PluginStateRepository with strongly typed PeopleCountingState
         if hasattr(context, "plugin_repository") and context.plugin_repository is not None:
             from camera_analytics.runtime.analytics.models import PeopleCountingState
-            st = PeopleCountingState(
-                current=person_count,
-                entered=self.total_in,
-                exited=self.total_out,
-            )
-            context.plugin_repository.update_state("peopleCounting", st)
 
-            # Record per-zone breakdown for enterprise Contract V2
-            if hasattr(context, "zone_results") and isinstance(context.zone_results, dict):
-                counts = context.zone_results.get("zone_counts", {})
-                if isinstance(counts, dict):
-                    for z_id, z_count in counts.items():
-                        context.plugin_repository.update_zone_metric(
-                            "peopleCounting", z_id, {"current": z_count, "entered": z_count, "exited": 0}
-                        )
+            ze_agg = getattr(context, "zone_event_aggregator", None)
+            ze_enabled = getattr(context, "zone_events_enabled", False) or (ze_agg is not None)
+
+            if ze_enabled and ze_agg is not None:
+                # Summary camera-level entered/exited become None (not 0)
+                st = PeopleCountingState(
+                    current=person_count,
+                    entered=None,
+                    exited=None,
+                )
+                context.plugin_repository.update_state("peopleCounting", st)
+
+                # Populate byZone entered/exited from aggregator counters, plus countsSinceUtc and carriedOver
+                counts = {}
+                if hasattr(context, "zone_results") and isinstance(context.zone_results, dict):
+                    raw_counts = context.zone_results.get("zone_counts", {})
+                    if isinstance(raw_counts, dict):
+                        counts = raw_counts
+
+                cam_id = context.camera_id
+                all_rois = set(counts.keys())
+                if hasattr(ze_agg, "get_roi_ids"):
+                    all_rois |= set(ze_agg.get_roi_ids(cam_id))
+
+                for z_id in sorted(all_rois):
+                    cnt = ze_agg.get_counters(cam_id, z_id)
+                    z_count = counts.get(z_id, 0)
+                    context.plugin_repository.update_zone_metric(
+                        "peopleCounting",
+                        z_id,
+                        {
+                            "current": z_count,
+                            "entered": cnt.entered,
+                            "exited": cnt.exited,
+                            "carriedOver": cnt.carried_over,
+                            "countsSinceUtc": cnt.counts_since_utc,
+                        },
+                    )
+            else:
+                st = PeopleCountingState(
+                    current=person_count,
+                    entered=self.total_in,
+                    exited=self.total_out,
+                )
+                context.plugin_repository.update_state("peopleCounting", st)
+
+                # Record per-zone breakdown for enterprise Contract V2
+                if hasattr(context, "zone_results") and isinstance(context.zone_results, dict):
+                    counts = context.zone_results.get("zone_counts", {})
+                    if isinstance(counts, dict):
+                        for z_id, z_count in counts.items():
+                            context.plugin_repository.update_zone_metric(
+                                "peopleCounting", z_id, {"current": z_count, "entered": z_count, "exited": 0}
+                            )
 
         elapsed_ms = (time.perf_counter() - start_t) * 1000.0
         self.last_inference_time_ms = elapsed_ms

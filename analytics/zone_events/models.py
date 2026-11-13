@@ -37,7 +37,11 @@ class VisitRecord:
         dwell_s: Total dwell time in seconds.
         kind: Type of spatial interaction (defaults to VisitKind.ZONE).
         person_key: Optional re-identification key (nullable for now).
-        close_reason: Reason visit closed (e.g., 'grace_expired', 'track_ended', 'manual_close').
+        close_reason: Reason visit closed (e.g., 'grace_expired', 'manual_close', 'day_rollover', 'shutdown', 'distance_exit').
+        carried_over: Whether visit was reopened across local day rollover.
+        bridged_gaps: Number of tracking absence gaps bridged within exit grace during this visit.
+        raw_flips: Number of inside/outside toggles of the raw (unsmoothed, margin-free) state during the visit.
+        open_reason: Confirmation trigger ('persistence' or 'distance').
     """
 
     camera_id: str
@@ -49,6 +53,27 @@ class VisitRecord:
     kind: VisitKind = VisitKind.ZONE
     person_key: Optional[str] = None
     close_reason: Optional[str] = None
+    carried_over: bool = False
+    bridged_gaps: int = 0
+    raw_flips: int = 0
+    open_reason: Optional[str] = "persistence"
+
+
+@dataclass
+class RoiCounters:
+    """Monotonic counters per (camera_id, roi_id) reset at local midnight.
+
+    Attributes:
+        entered: Confirmed visits opened since counts_since_utc.
+        exited: Confirmed visits closed since counts_since_utc.
+        carried_over: Open visits carried over across midnight.
+        counts_since_utc: ISO 8601 UTC timestamp of current counting period start.
+    """
+
+    entered: int = 0
+    exited: int = 0
+    carried_over: int = 0
+    counts_since_utc: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,13 +87,28 @@ class ZoneAggregatorEvent:
 
 @dataclass(frozen=True, slots=True)
 class ZoneEventsConfig:
-    """Configuration parameters for ZoneEventAggregator."""
+    """Configuration parameters for ZoneEventAggregator.
+
+    Note:
+        Units for enter_margin_px and exit_margin_px are pixels in the source frame;
+        they depend on the camera frame resolution.
+    """
 
     enabled: bool = False
     min_persistence_s: float = 1.0
     exit_grace_s: float = 2.0
     dwell_threshold_s: float = 60.0
     max_ledger_size: int = 10000
+    log_summary_interval_s: float = 0.0
+    timezone: str = "Asia/Jakarta"
+    loitering_threshold_seconds: float = 10.0
+    debug_ledger_csv: str = ""
+    ground_smoothing_frames: int = 1
+    enter_margin_px: float = 0.0
+    exit_margin_px: float = 0.0
+    far_exit: float = 0.0
+    far_enter: float = 0.0
+    distance_unit: str = "px"
 
     @classmethod
     def from_dict(cls, data: Optional[dict]) -> ZoneEventsConfig:
@@ -80,5 +120,17 @@ class ZoneEventsConfig:
             exit_grace_s=float(data.get("exit_grace_s", 2.0)),
             dwell_threshold_s=float(data.get("dwell_threshold_s", 60.0)),
             max_ledger_size=int(data.get("max_ledger_size", 10000)),
+            log_summary_interval_s=float(data.get("log_summary_interval_s", 0.0)),
+            timezone=str(data.get("timezone", "Asia/Jakarta")),
+            loitering_threshold_seconds=float(
+                data.get("loitering_threshold_seconds", data.get("loitering_threshold_s", 10.0))
+            ),
+            debug_ledger_csv=str(data.get("debug_ledger_csv", "")),
+            ground_smoothing_frames=int(data.get("ground_smoothing_frames", 1)),
+            enter_margin_px=float(data.get("enter_margin_px", 0.0)),
+            exit_margin_px=float(data.get("exit_margin_px", 0.0)),
+            far_exit=float(data.get("far_exit", 0.0)),
+            far_enter=float(data.get("far_enter", 0.0)),
+            distance_unit=str(data.get("distance_unit", "px")),
         )
 

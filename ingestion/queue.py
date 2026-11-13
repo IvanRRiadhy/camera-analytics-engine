@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 import queue
-from typing import Optional
+from typing import Any, Optional
 
 from camera_analytics.ingestion.models import IngestedFrame
 
@@ -41,16 +41,33 @@ class FrameQueue:
     def drop_count(self) -> int:
         return self._drop_count
 
-    def put(self, frame: IngestedFrame, timeout: float = 0.01) -> bool:
+    def put(
+        self,
+        frame: IngestedFrame,
+        timeout: float = 0.01,
+        block_lossless: bool = False,
+        stop_event: Optional[Any] = None,
+    ) -> bool:
         """Enqueue a frame for AI processing (Producer).
 
         Args:
             frame: IngestedFrame instance.
             timeout: Max seconds to wait if queue is full (only applies to 'drop_newest').
+            block_lossless: When True, blocks until space is available without dropping frames.
+            stop_event: Optional event to abort blocking during shutdown.
 
         Returns:
-            True if enqueued successfully, False if dropped due to queue full timeout.
+            True if enqueued successfully, False if dropped due to queue full timeout or stopped.
         """
+        if block_lossless:
+            while stop_event is None or not stop_event.is_set():
+                try:
+                    self._queue.put(frame, block=True, timeout=0.05)
+                    return True
+                except queue.Full:
+                    continue
+            return False
+
         if self._overflow == "drop_oldest":
             with self._queue.mutex:
                 while len(self._queue.queue) >= self._capacity:

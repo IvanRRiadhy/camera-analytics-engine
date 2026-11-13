@@ -47,6 +47,29 @@ class _InternalTrackState:
     miss_count: int = 0
 
 
+class _UltralyticsBoxes:
+    """Lightweight duck-typed wrapper providing (xyxy, xywh, conf, cls) and boolean indexing for Ultralytics trackers."""
+
+    def __init__(self, xyxy: np.ndarray, conf: np.ndarray, cls: np.ndarray) -> None:
+        self.xyxy = np.asarray(xyxy, dtype=np.float32).reshape(-1, 4)
+        self.conf = np.asarray(conf, dtype=np.float32).reshape(-1)
+        self.cls = np.asarray(cls, dtype=np.float32).reshape(-1)
+        if len(self.xyxy) > 0:
+            w = self.xyxy[:, 2] - self.xyxy[:, 0]
+            h = self.xyxy[:, 3] - self.xyxy[:, 1]
+            x_c = self.xyxy[:, 0] + w / 2.0
+            y_c = self.xyxy[:, 1] + h / 2.0
+            self.xywh = np.stack([x_c, y_c, w, h], axis=-1)
+        else:
+            self.xywh = np.zeros((0, 4), dtype=np.float32)
+
+    def __len__(self) -> int:
+        return len(self.conf)
+
+    def __getitem__(self, idx: Any) -> "_UltralyticsBoxes":
+        return _UltralyticsBoxes(self.xyxy[idx], self.conf[idx], self.cls[idx])
+
+
 class BoTSORTAdapter(TrackerPort):
     """Adapter for BoT-SORT (or compatible ByteTrack/BoTSORT) tracking algorithms.
 
@@ -60,6 +83,9 @@ class BoTSORTAdapter(TrackerPort):
         new_track_thresh: Confidence threshold required to activate a new track.
         track_buffer: Number of frames to buffer lost tracks before removal.
         match_thresh: Matching IoU/distance threshold for data association.
+        backend: Tracker backend to use: "fallback" (default), "botsort", or "bytetrack".
+        gmc_method: Global motion compensation method for BoT-SORT (default: "sparseOptFlow";
+            set to "none" for static cameras to disable optical flow overhead).
     """
 
     def __init__(
@@ -69,20 +95,27 @@ class BoTSORTAdapter(TrackerPort):
         new_track_thresh: float = 0.6,
         track_buffer: int = 30,
         match_thresh: float = 0.8,
+        backend: str = "fallback",
+        gmc_method: str = "sparseOptFlow",
     ) -> None:
         self._track_high_thresh = track_high_thresh
         self._track_low_thresh = track_low_thresh
         self._new_track_thresh = new_track_thresh
         self._track_buffer = track_buffer
         self._match_thresh = match_thresh
+        self._backend = backend
+        self._gmc_method = gmc_method
 
+        self._active_backend: str = "fallback"
         self._tracker: Any = None
         self._initialized: bool = False
-        self._uses_fallback: bool = False
+        self._uses_fallback: bool = True
+        self._fallback_warned: bool = False
 
-        # Fallback internal state
+        # Fallback internal state & tracking seen IDs
         self._internal_tracks: list[_InternalTrackState] = []
         self._next_id: int = 1
+        self._seen_track_ids: set[int] = set()
 
     @property
     def name(self) -> str:
@@ -94,69 +127,122 @@ class BoTSORTAdapter(TrackerPort):
         """Whether the tracker is initialized and ready for tracking."""
         return self._initialized
 
-    def initialize(self, config: Optional[dict[str, Any]] = None) -> None:
-        """Initialize the BoT-SORT tracker instance.
+    @property
+    def active_backend(self) -> str:
+        """The tracker backend currently active ('fallback', 'botsort', or 'bytetrack')."""
+        return self._active_backend
 
-        Performs lazy import of tracking library dependencies (e.g., `boxmot` or `ultralytics.trackers`).
-        If external tracking libraries are absent, initializes fallback data association cleanly.
+    def initialize(self, config: Optional[dict[str, Any]] = None) -> None:
+        """Initialize the tracker instance.
+
+        Supported backends via config:
+            - tracker.backend: "fallback" (default), "botsort", or "bytetrack".
+            - tracker.gmc_method: "sparseOptFlow" (default) or "none" (for static cameras).
 
         Args:
             config: Optional configuration overrides.
         """
         if config:
-            self._track_high_thresh = float(config.get("track_high_thresh", self._track_high_thresh))
-            self._track_low_thresh = float(config.get("track_low_thresh", self._track_low_thresh))
-            self._track_buffer = int(config.get("track_buffer", self._track_buffer))
-            self._match_thresh = float(config.get("match_thresh", self._match_thresh))
+            tracker_cfg = config.get("tracker")
+            cfg = {**config, **tracker_cfg} if isinstance(tracker_cfg, dict) else config
+            self._track_high_thresh = float(cfg.get("track_high_thresh", self._track_high_thresh))
+            self._track_low_thresh = float(cfg.get("track_low_thresh", self._track_low_thresh))
+            self._new_track_thresh = float(cfg.get("new_track_thresh", self._new_track_thresh))
+            self._track_buffer = int(cfg.get("track_buffer", self._track_buffer))
+            self._match_thresh = float(cfg.get("match_thresh", self._match_thresh))
+            self._backend = str(cfg.get("backend", self._backend)).lower()
+            self._gmc_method = str(cfg.get("gmc_method", self._gmc_method))
 
-        # Attempt to initialize external BoT-SORT tracker if available
-        try:
+        self._internal_tracks.clear()
+        self._next_id = 1
+        self._seen_track_ids.clear()
+        self._fallback_warned = False
+        self._tracker = None
+
+        req_backend = self._backend.strip().lower()
+
+        if req_backend == "botsort":
             try:
-                from boxmot import BoTSORT
-                self._tracker = BoTSORT(
-                    track_high_thresh=self._track_high_thresh,
-                    track_low_thresh=self._track_low_thresh,
-                    new_track_thresh=self._new_track_thresh,
-                    track_buffer=self._track_buffer,
-                    match_thresh=self._match_thresh,
-                )
-                self._uses_fallback = False
-                logger.info("BoTSORTAdapter initialized using BoxMOT BoTSORT.")
-            except ImportError:
                 from ultralytics.trackers.bot_sort import BOTSORT as UltraBoTSORT
 
-                class _Args:
+                class _BoTArgs:
                     track_high_thresh = self._track_high_thresh
                     track_low_thresh = self._track_low_thresh
                     new_track_thresh = self._new_track_thresh
                     track_buffer = self._track_buffer
                     match_thresh = self._match_thresh
-                    gmc_method = "sparseOptFlow"
+                    fuse_score = True
+                    gmc_method = self._gmc_method
                     proximity_thresh = 0.5
                     appearance_thresh = 0.25
                     with_reid = False
+                    model = None
 
-                self._tracker = UltraBoTSORT(args=_Args())
+                self._tracker = UltraBoTSORT(args=_BoTArgs())
+                self._active_backend = "botsort"
                 self._uses_fallback = False
-                logger.info("BoTSORTAdapter initialized using Ultralytics BOTSORT engine.")
-        except Exception as exc:
-            logger.warning(
-                "External BoT-SORT library not available (%s). "
-                "BoTSORTAdapter operating in robust fallback association mode.",
-                exc,
-            )
-            self._tracker = None
-            self._uses_fallback = True
+                logger.info(
+                    "BoTSORTAdapter active backend at start: botsort (gmc_method=%s, buffer=%d)",
+                    self._gmc_method,
+                    self._track_buffer,
+                )
+            except Exception as exc:
+                if not self._fallback_warned:
+                    logger.warning(
+                        "Failed to initialize tracker backend 'botsort' (%s). Falling back to fallback association.",
+                        exc,
+                    )
+                    self._fallback_warned = True
+                self._tracker = None
+                self._active_backend = "fallback"
+                self._uses_fallback = True
+                logger.info("BoTSORTAdapter active backend at start: fallback")
 
-        self._internal_tracks.clear()
-        self._next_id = 1
+        elif req_backend == "bytetrack":
+            try:
+                from ultralytics.trackers.byte_tracker import BYTETracker as UltraBYTETracker
+
+                class _ByteArgs:
+                    track_high_thresh = self._track_high_thresh
+                    track_low_thresh = self._track_low_thresh
+                    new_track_thresh = self._new_track_thresh
+                    track_buffer = self._track_buffer
+                    match_thresh = self._match_thresh
+                    fuse_score = True
+
+                self._tracker = UltraBYTETracker(args=_ByteArgs())
+                self._active_backend = "bytetrack"
+                self._uses_fallback = False
+                logger.info(
+                    "BoTSORTAdapter active backend at start: bytetrack (buffer=%d)",
+                    self._track_buffer,
+                )
+            except Exception as exc:
+                if not self._fallback_warned:
+                    logger.warning(
+                        "Failed to initialize tracker backend 'bytetrack' (%s). Falling back to fallback association.",
+                        exc,
+                    )
+                    self._fallback_warned = True
+                self._tracker = None
+                self._active_backend = "fallback"
+                self._uses_fallback = True
+                logger.info("BoTSORTAdapter active backend at start: fallback")
+
+        else:
+            # Default or fallback mode
+            if req_backend != "fallback" and not self._fallback_warned:
+                logger.warning(
+                    "Unknown tracker backend '%s'. Falling back to fallback association.",
+                    self._backend,
+                )
+                self._fallback_warned = True
+            self._tracker = None
+            self._active_backend = "fallback"
+            self._uses_fallback = True
+            logger.info("BoTSORTAdapter active backend at start: fallback")
+
         self._initialized = True
-        logger.info(
-            "BoTSORTAdapter initialized (track_high=%.2f, buffer=%d, fallback=%s)",
-            self._track_high_thresh,
-            self._track_buffer,
-            self._uses_fallback,
-        )
 
     def track(
         self,
@@ -187,7 +273,15 @@ class BoTSORTAdapter(TrackerPort):
             try:
                 results = self._track_external(frame, detections)
             except Exception as exc:
-                logger.warning("External BoT-SORT track update failed (%s). Using fallback association.", exc)
+                if not self._fallback_warned:
+                    logger.warning(
+                        "External tracker update failed (%s). Falling back to fallback association.",
+                        exc,
+                    )
+                    self._fallback_warned = True
+                self._tracker = None
+                self._active_backend = "fallback"
+                self._uses_fallback = True
                 results = self._track_fallback(detections)
 
         elapsed_ms = (time.perf_counter() - start) * 1000.0
@@ -203,28 +297,45 @@ class BoTSORTAdapter(TrackerPort):
         self._tracker = None
         self._internal_tracks.clear()
         self._next_id = 1
+        self._seen_track_ids.clear()
         self._initialized = False
-        logger.info("BoTSORTAdapter reset")
+        logger.info("BoTSORTAdapter reset (active backend: %s)", self._active_backend)
+
+    def log_end_of_run_summary(self) -> None:
+        """Log end-of-run active tracker backend."""
+        logger.info("BoTSORTAdapter end-of-run: active backend: %s", self._active_backend)
 
     # --- External Tracker Integration ---
 
     def _track_external(
         self, frame: NDArray[np.uint8], detections: list[Detection]
     ) -> list[TrackerResult]:
-        """Execute external BoT-SORT update and convert outputs into TrackerResult instances."""
+        """Execute external Ultralytics tracker update and convert outputs into TrackerResult instances."""
         if not detections:
+            empty_boxes = _UltralyticsBoxes(
+                np.zeros((0, 4), dtype=np.float32),
+                np.zeros(0, dtype=np.float32),
+                np.zeros(0, dtype=np.float32),
+            )
+            if hasattr(self._tracker, "update"):
+                self._tracker.update(empty_boxes, frame)
             return []
 
-        det_arr = []
+        xyxy_list = []
+        conf_list = []
+        cls_list = []
         for d in detections:
-            det_arr.append([d.bbox.x1, d.bbox.y1, d.bbox.x2, d.bbox.y2, d.confidence, 0])
-        dets_np = np.array(det_arr, dtype=np.float32)
+            xyxy_list.append([float(d.bbox.x1), float(d.bbox.y1), float(d.bbox.x2), float(d.bbox.y2)])
+            conf_list.append(float(d.confidence))
+            cls_list.append(0.0)
 
-        if hasattr(self._tracker, "update"):
-            raw_tracks = self._tracker.update(dets_np, frame)
-        else:
-            raw_tracks = self._tracker.update(dets_np)
+        boxes_obj = _UltralyticsBoxes(
+            xyxy=np.array(xyxy_list, dtype=np.float32),
+            conf=np.array(conf_list, dtype=np.float32),
+            cls=np.array(cls_list, dtype=np.float32),
+        )
 
+        raw_tracks = self._tracker.update(boxes_obj, frame)
         return self._convert_raw_tracks(raw_tracks, detections)
 
     def _convert_raw_tracks(
@@ -236,33 +347,33 @@ class BoTSORTAdapter(TrackerPort):
             return results
 
         raw_arr = np.asarray(raw_tracks)
-        known_ids = {t.track_id for t in self._internal_tracks}
 
         for trk in raw_arr:
             if len(trk) >= 5:
-                x1, y1, x2, y2 = int(trk[0]), int(trk[1]), int(trk[2]), int(trk[3])
-                track_id = int(trk[4])
-                conf = float(trk[5]) if len(trk) >= 6 else 0.85
+                track_id = int(round(float(trk[4])))
+                is_new = track_id not in self._seen_track_ids
+                self._seen_track_ids.add(track_id)
 
-                bbox = BoundingBox(x1=x1, y1=y1, x2=x2, y2=y2)
-
-                best_match = self._find_best_matching_detection(bbox, original_detections)
-                keypoints = best_match.keypoints if best_match else None
-                det_class = best_match.detection_class if best_match else DetectionClass.PERSON
-
-                matched_detection = Detection(
-                    bbox=bbox,
-                    confidence=conf,
-                    detection_class=det_class,
-                    keypoints=keypoints,
-                )
-
-                is_new = track_id not in known_ids
-                if is_new:
-                    logger.debug("Track Created: ID #%d", track_id)
-                    self._internal_tracks.append(_InternalTrackState(track_id=track_id, last_detection=matched_detection))
+                det_idx = int(round(float(trk[7]))) if len(trk) >= 8 else None
+                if det_idx is not None and 0 <= det_idx < len(original_detections):
+                    matched_detection = original_detections[det_idx]
                 else:
-                    logger.debug("Track Re-associated: ID #%d", track_id)
+                    x1 = int(round(float(trk[0])))
+                    y1 = int(round(float(trk[1])))
+                    x2 = int(round(float(trk[2])))
+                    y2 = int(round(float(trk[3])))
+                    bbox = BoundingBox(x1=x1, y1=y1, x2=x2, y2=y2)
+                    best_match = self._find_best_matching_detection(bbox, original_detections)
+                    if best_match is not None:
+                        matched_detection = best_match
+                    else:
+                        conf = float(trk[5]) if len(trk) >= 6 else 0.85
+                        matched_detection = Detection(
+                            bbox=bbox,
+                            confidence=conf,
+                            detection_class=DetectionClass.PERSON,
+                            keypoints=None,
+                        )
 
                 results.append(
                     TrackerResult(
@@ -319,6 +430,7 @@ class BoTSORTAdapter(TrackerPort):
 
             new_id = self._next_id
             self._next_id += 1
+            self._seen_track_ids.add(new_id)
 
             logger.debug("Track Created (fallback): ID #%d", new_id)
             new_track = _InternalTrackState(

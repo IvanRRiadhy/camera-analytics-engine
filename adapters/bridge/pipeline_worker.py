@@ -14,6 +14,7 @@ from typing import Any, Callable, Optional
 
 from camera_analytics.adapters.bridge.inference_pipeline import FrameProcessingSummary, InferencePipeline
 from camera_analytics.ingestion.models import IngestedFrame
+from camera_analytics.ingestion.states import ReaderState
 from camera_analytics.ingestion.queue import FrameQueue
 from camera_analytics.models.camera import Camera
 from camera_analytics.orchestration.states import PipelineState
@@ -179,7 +180,17 @@ class PipelineExecutionWorker:
                 self._state = PipelineState.STOPPED
             self._inference_pipeline.stop()
 
-        logger.info("PipelineExecutionWorker[%s]: Stopped cleanly.", self._pipeline_id)
+        rw = getattr(self, "_reader_worker", None)
+        f_read = getattr(rw.metrics, "total_frames_read", 0) if rw and hasattr(rw, "metrics") else 0
+        f_dropped = getattr(rw.metrics, "frame_drop_count", 0) if rw and hasattr(rw, "metrics") else 0
+        f_proc = self._total_processed_frames
+        logger.info(
+            "PipelineExecutionWorker[%s]: Stopped cleanly. frames_read=%d, frames_processed=%d, frames_dropped=%d",
+            self._pipeline_id,
+            f_read,
+            f_proc,
+            f_dropped,
+        )
 
     def pause(self) -> None:
         self._pause_event.set()
@@ -209,6 +220,13 @@ class PipelineExecutionWorker:
             frame: Optional[IngestedFrame] = self._frame_queue.get(timeout=0.05)
             # logger.info("FRAME RECEIVED")
             if frame is None:
+                if (
+                    self._reader_worker is not None
+                    and getattr(self._reader_worker, "state", None) == ReaderState.STOPPED
+                    and self._frame_queue.size() == 0
+                ):
+                    logger.info("PipelineExecutionWorker[%s]: Reader stopped and queue empty. Stopping cleanly.", self._pipeline_id)
+                    break
                 continue
 
             try:

@@ -65,6 +65,7 @@ class InferencePipeline:
         self._zone_manager = zone_manager
         self._zone_engine = zone_engine
         self._aggregator = aggregator
+        self._module_settings = module_settings or {}
         self._detector = detector or self._create_default_detector()
         self._tracker = tracker or self._create_default_tracker()
         self._comm_manager = comm_manager or CommunicationManager.get_instance()
@@ -73,7 +74,6 @@ class InferencePipeline:
             if enabled_modules is not None
             else ["people_counting", "queue_detection", "loitering_detection"]
         )
-        self._module_settings = module_settings or {}
 
         # Optional ZoneEventAggregator (off by default)
         from camera_analytics.analytics.zone_events import ZoneEventAggregator, ZoneEventsConfig
@@ -128,8 +128,9 @@ class InferencePipeline:
     def _create_default_tracker(self) -> TrackerPort:
         """Instantiate production BoTSORTAdapter. Fails fast if tracker cannot be initialized."""
         try:
+            tracker_cfg = self._module_settings.get("tracker", {}) if hasattr(self, "_module_settings") else {}
             adapter = BoTSORTAdapter(track_high_thresh=0.5, match_thresh=0.8)
-            adapter.initialize()
+            adapter.initialize(tracker_cfg)
             return adapter
         except Exception as exc:
             msg = (
@@ -201,8 +202,10 @@ class InferencePipeline:
             frame_index=frame.frame_number,
             camera_id=self._camera.camera_id,
             camera_name=self._camera.name,
-            pipeline_id=f"pipeline_{self._camera.camera_id}"
+            pipeline_id=f"pipeline_{self._camera.camera_id}",
+            timestamp_utc=frame.timestamp,
         )
+        context.timestamp_utc = frame.timestamp
         self.latest_frame_context = context
         self.last_context = context
 
@@ -211,23 +214,46 @@ class InferencePipeline:
 
         # 2. Execute Dynamic Plugin Framework with SharedAnalyticsContext
         if self._zone_events_aggregator is not None:
-            now_ts = float(context.timestamp_utc if isinstance(context.timestamp_utc, (int, float)) else time.time())
+            setattr(context, "zone_event_aggregator", self._zone_events_aggregator)
+            setattr(context, "zone_events_enabled", True)
+            now_ts = float(
+                frame.timestamp
+                if frame.timestamp is not None
+                else (context.timestamp_utc if isinstance(context.timestamp_utc, (int, float)) else time.time())
+            )
             cam_id = self._camera.camera_id
             active_tids = {int(t["track_id"]) for t in context.tracks if isinstance(t, dict) and "track_id" in t}
 
             # Feed spatial observations
             sp_snap = getattr(context, "spatial_snapshot", None)
             if sp_snap is not None:
+                track_bbox_heights: dict[int, float] = {}
+                for t in getattr(context, "tracks", []):
+                    if isinstance(t, dict) and "track_id" in t:
+                        t_bbox = t.get("bbox")
+                        if isinstance(t_bbox, (list, tuple)) and len(t_bbox) >= 4:
+                            track_bbox_heights[int(t["track_id"])] = float(t_bbox[3] - t_bbox[1])
+
                 for tid, sp_state in getattr(sp_snap, "track_states", {}).items():
+                    gp = (
+                        (sp_state.ground_point.x, sp_state.ground_point.y)
+                        if hasattr(sp_state, "ground_point") and sp_state.ground_point is not None
+                        else None
+                    )
+                    bb_h = track_bbox_heights.get(int(tid))
                     for zone_obj in getattr(sp_snap, "active_zones", []):
                         z_id = zone_obj.id
                         is_inside = z_id in sp_state.active_zone_ids
+                        poly = getattr(zone_obj, "polygon_pixels", None)
                         self._zone_events_aggregator.process_observation(
                             camera_id=cam_id,
                             roi_id=z_id,
                             track_id=tid,
                             timestamp_s=now_ts,
                             inside=is_inside,
+                            ground_point=gp,
+                            polygon=poly,
+                            bbox_height=bb_h,
                         )
 
             # Prune vanished tracks
@@ -237,6 +263,10 @@ class InferencePipeline:
                 timestamp_s=now_ts,
             )
             setattr(context, "visit_ledger", self._zone_events_aggregator.ledger)
+            self._zone_events_aggregator.maybe_log_summary(
+                camera_id=cam_id,
+                timestamp_s=now_ts,
+            )
 
         plugin_events = self._plugin_manager.process(context)
 
@@ -283,7 +313,21 @@ class InferencePipeline:
         except Exception as p_exc:
             logger.warning("Error stopping plugins in '%s': %s", self._camera.camera_id, p_exc)
 
+        if self._zone_events_aggregator is not None:
+            try:
+                self._zone_events_aggregator.close_all_open_visits(reason="shutdown")
+                self._zone_events_aggregator.dump_ledger_csv()
+            except Exception as ze_exc:
+                logger.warning("Error dumping zone events ledger in '%s': %s", self._camera.camera_id, ze_exc)
+
         self._detector.release()
+        active_trk_backend = getattr(self._tracker, "active_backend", "N/A")
+        if hasattr(self._tracker, "log_end_of_run_summary"):
+            self._tracker.log_end_of_run_summary()
         self._tracker.reset()
         self._is_initialized = False
-        logger.info("InferencePipeline[%s]: Stopped and released AI pipeline resources.", self._camera.camera_id)
+        logger.info(
+            "InferencePipeline[%s]: Stopped and released AI pipeline resources. Tracker active backend: %s",
+            self._camera.camera_id,
+            active_trk_backend,
+        )

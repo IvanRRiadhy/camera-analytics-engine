@@ -326,6 +326,20 @@ class StandaloneConfigurationProvider(ConfigurationProvider):
             }
             if "tcp_precheck_timeout_sec" in cam_data:
                 source_params["tcp_precheck_timeout_sec"] = float(cam_data["tcp_precheck_timeout_sec"])
+            if "source_params" in cam_data and isinstance(cam_data["source_params"], dict):
+                source_params.update(cam_data["source_params"])
+            if "loop" in cam_data:
+                source_params["loop"] = bool(cam_data["loop"])
+            if "forensic_mode" in cam_data:
+                source_params["forensic_mode"] = bool(cam_data["forensic_mode"])
+            if "lossless" in cam_data:
+                source_params["lossless"] = bool(cam_data["lossless"])
+            if "pace_realtime" in cam_data:
+                source_params["pace_realtime"] = bool(cam_data["pace_realtime"])
+            if "base_timestamp" in cam_data:
+                source_params["base_timestamp"] = float(cam_data["base_timestamp"])
+            if "fps" in cam_data and "fps" not in source_params:
+                source_params["fps"] = float(cam_data["fps"])
 
             # Construct Pipeline Configuration for this Camera
             ingestion_dict = cam_data.get("ingestion") if isinstance(cam_data.get("ingestion"), dict) else (
