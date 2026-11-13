@@ -36,7 +36,7 @@ class VisitRecord:
         t_out: Timestamp in seconds when exit was confirmed (or None if still active).
         dwell_s: Total dwell time in seconds.
         kind: Type of spatial interaction (defaults to VisitKind.ZONE).
-        person_key: Optional re-identification key (nullable for now).
+        person_id: Optional re-identification identifier (reserved, always null in v1.4).
         close_reason: Reason visit closed (e.g., 'grace_expired', 'manual_close', 'day_rollover', 'shutdown', 'distance_exit').
         carried_over: Whether visit was reopened across local day rollover.
         bridged_gaps: Number of tracking absence gaps bridged within exit grace during this visit.
@@ -51,7 +51,7 @@ class VisitRecord:
     t_out: Optional[float] = None
     dwell_s: float = 0.0
     kind: VisitKind = VisitKind.ZONE
-    person_key: Optional[str] = None
+    person_id: Optional[str] = None
     close_reason: Optional[str] = None
     carried_over: bool = False
     bridged_gaps: int = 0
@@ -86,6 +86,40 @@ class ZoneAggregatorEvent:
 
 
 @dataclass(frozen=True, slots=True)
+class ZoneEventsPublishConfig:
+    """Configuration for Slice V1 visit open/close and snapshot publishing.
+
+    Attributes:
+        enabled: Master switch for visit open/close and snapshot publishing (default False).
+        snapshot_interval_s: Periodic snapshot interval in seconds (default 30.0).
+        min_snapshot_gap_s: Minimum gap between change-triggered snapshots in seconds (default 5.0).
+        outbox_max: Maximum capacity of the bounded in-memory outbox (default 1000).
+        routing_key: AMQP routing key for visit messages (default "analytics.visit").
+        exchange: AMQP exchange for visit messages (default "cctv.analytics").
+    """
+
+    enabled: bool = False
+    snapshot_interval_s: float = 30.0
+    min_snapshot_gap_s: float = 5.0
+    outbox_max: int = 1000
+    routing_key: str = "analytics.visit"
+    exchange: str = "cctv.analytics"
+
+    @classmethod
+    def from_dict(cls, data: Optional[dict]) -> ZoneEventsPublishConfig:
+        if not data or not isinstance(data, dict):
+            return cls()
+        return cls(
+            enabled=bool(data.get("enabled", False)),
+            snapshot_interval_s=float(data.get("snapshot_interval_s", 30.0)),
+            min_snapshot_gap_s=float(data.get("min_snapshot_gap_s", 5.0)),
+            outbox_max=int(data.get("outbox_max", 1000)),
+            routing_key=str(data.get("routing_key", "analytics.visit")),
+            exchange=str(data.get("exchange", "cctv.analytics")),
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class ZoneEventsConfig:
     """Configuration parameters for ZoneEventAggregator.
 
@@ -109,6 +143,7 @@ class ZoneEventsConfig:
     far_exit: float = 0.0
     far_enter: float = 0.0
     distance_unit: str = "px"
+    publish: ZoneEventsPublishConfig = field(default_factory=ZoneEventsPublishConfig)
 
     @classmethod
     def from_dict(cls, data: Optional[dict]) -> ZoneEventsConfig:
@@ -132,5 +167,6 @@ class ZoneEventsConfig:
             far_exit=float(data.get("far_exit", 0.0)),
             far_enter=float(data.get("far_enter", 0.0)),
             distance_unit=str(data.get("distance_unit", "px")),
+            publish=ZoneEventsPublishConfig.from_dict(data.get("publish")),
         )
 

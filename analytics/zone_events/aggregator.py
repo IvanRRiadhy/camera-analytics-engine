@@ -10,7 +10,8 @@ from collections import Counter, deque
 from dataclasses import dataclass
 from datetime import date, datetime, time as time_min, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+import time
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 import cv2
 import numpy as np
@@ -39,7 +40,7 @@ class _TrackVisitState:
     confirmed: bool = False
     dwell_threshold_fired: bool = False
     outside_since_s: Optional[float] = None
-    person_key: Optional[str] = None
+    person_id: Optional[str] = None
     carried_over: bool = False
     bridged_gaps: int = 0
     was_absent: bool = False
@@ -61,8 +62,18 @@ class ZoneEventAggregator:
         - Day rollover with invariant: entered - exited + carried_over == open_visits.
     """
 
-    def __init__(self, config: Optional[ZoneEventsConfig] = None) -> None:
+    def __init__(
+        self,
+        config: Optional[ZoneEventsConfig] = None,
+        on_event: Optional[Callable[[ZoneAggregatorEvent], None]] = None,
+    ) -> None:
         self.config = config or ZoneEventsConfig()
+        self._on_event = on_event
+        self._callback_error_count = 0
+        self._last_callback_err_log_ts = 0.0
+        self._end_of_run_summary_logged = False
+        self.skipped_relative_ts_count = 0
+
         # Key: (camera_id, roi_id, track_id) -> _TrackVisitState
         self._active_states: Dict[Tuple[str, str, int], _TrackVisitState] = {}
         # Append-only bounded visit ledger
@@ -176,6 +187,23 @@ class ZoneEventAggregator:
             return False
         return True
 
+    def _dispatch_events(self, events: Sequence[ZoneAggregatorEvent]) -> None:
+        """Safely dispatch events to the on_event callback without affecting counting."""
+        if self._on_event is not None and events:
+            for evt in events:
+                try:
+                    self._on_event(evt)
+                except Exception as exc:
+                    self._callback_error_count += 1
+                    now = time.monotonic()
+                    if now - self._last_callback_err_log_ts > 30.0:
+                        self._last_callback_err_log_ts = now
+                        logger.error(
+                            "ZoneEventAggregator: exception in on_event callback (errors=%d): %s",
+                            self._callback_error_count,
+                            exc,
+                        )
+
     def check_day_rollover(self, camera_id: str, timestamp_s: float) -> List[ZoneAggregatorEvent]:
         """Perform day rollover at local midnight using frame/video timestamp's local date."""
         if camera_id not in self._last_local_date:
@@ -214,7 +242,7 @@ class ZoneEventAggregator:
                 t_out=midnight_ts,
                 dwell_s=dwell,
                 kind=VisitKind.ZONE,
-                person_key=state.person_key,
+                person_id=state.person_id,
                 close_reason="day_rollover",
                 carried_over=state.carried_over,
                 bridged_gaps=state.bridged_gaps,
@@ -238,6 +266,7 @@ class ZoneEventAggregator:
             state.last_seen_inside_s = max(midnight_ts, state.last_seen_inside_s)
             state.carried_over = True
             state.dwell_threshold_fired = False
+            state.open_reason = "carried_over"
 
             reopened_rec = self._make_active_record(state, midnight_ts)
             emitted_events.append(
@@ -267,6 +296,7 @@ class ZoneEventAggregator:
         for roi in all_camera_rois:
             self._check_invariant(camera_id, roi)
 
+        self._dispatch_events(emitted_events)
         return emitted_events
 
     def get_counters(self, camera_id: str, roi_id: str) -> RoiCounters:
@@ -329,7 +359,7 @@ class ZoneEventAggregator:
         track_id: int,
         timestamp_s: float,
         inside: bool,
-        person_key: Optional[str] = None,
+        person_id: Optional[str] = None,
         ground_point: Optional[Tuple[float, float] | Any] = None,
         polygon: Optional[Sequence[Any] | Any] = None,
         bbox_height: Optional[float] = None,
@@ -348,6 +378,9 @@ class ZoneEventAggregator:
             - Units are pixels in the source frame (resolution-dependent).
         """
         emitted_events: List[ZoneAggregatorEvent] = []
+
+        if getattr(self.config, "publish", None) and self.config.publish.enabled and timestamp_s < 946684800.0:
+            self.skipped_relative_ts_count += 1
 
         # Check day rollover first
         rollover_events = self.check_day_rollover(camera_id, timestamp_s)
@@ -451,7 +484,7 @@ class ZoneEventAggregator:
                     first_seen_inside_s=timestamp_s,
                     last_seen_inside_s=timestamp_s,
                     confirmed=False,
-                    person_key=person_key,
+                    person_id=person_id,
                     raw_flips=0,
                     last_raw_inside=raw_inside,
                     open_reason="persistence",
@@ -505,8 +538,8 @@ class ZoneEventAggregator:
                     state.outside_since_s = None
 
                 state.last_seen_inside_s = timestamp_s
-                if person_key is not None and state.person_key is None:
-                    state.person_key = person_key
+                if person_id is not None and state.person_id is None:
+                    state.person_id = person_id
 
                 # Check if confirmation threshold met (far_enter shortcut or persistence)
                 if not state.confirmed:
@@ -582,6 +615,7 @@ class ZoneEventAggregator:
                         )
                         emitted_events.extend(close_events)
 
+        self._dispatch_events([e for e in emitted_events if e not in rollover_events])
         return emitted_events
 
     def process_active_tracks(
@@ -628,6 +662,7 @@ class ZoneEventAggregator:
                 )
                 emitted_events.extend(close_events)
 
+        self._dispatch_events([e for e in emitted_events if e not in rollover_events])
         return emitted_events
 
     def _make_active_record(self, state: _TrackVisitState, now_s: float) -> VisitRecord:
@@ -642,7 +677,7 @@ class ZoneEventAggregator:
             t_out=None,
             dwell_s=dwell,
             kind=VisitKind.ZONE,
-            person_key=state.person_key,
+            person_id=state.person_id,
             close_reason=None,
             carried_over=state.carried_over,
             bridged_gaps=state.bridged_gaps,
@@ -663,7 +698,7 @@ class ZoneEventAggregator:
             t_out=close_time_s,
             dwell_s=dwell,
             kind=VisitKind.ZONE,
-            person_key=state.person_key,
+            person_id=state.person_id,
             close_reason=reason,
             carried_over=state.carried_over,
             bridged_gaps=state.bridged_gaps,
@@ -777,6 +812,7 @@ class ZoneEventAggregator:
         if reason == "shutdown":
             self.log_end_of_run_summary()
 
+        self._dispatch_events(emitted_events)
         return emitted_events
 
     def log_end_of_run_summary(self, camera_id: Optional[str] = None) -> None:
@@ -785,6 +821,10 @@ class ZoneEventAggregator:
         One INFO line per camera and ROI:
         total raw flips, total visits, visits that share a track_id with another visit.
         """
+        if getattr(self, "_end_of_run_summary_logged", False):
+            return
+        self._end_of_run_summary_logged = True
+
         cam_rois = set(self._counters.keys())
         for v in self._ledger:
             cam_rois.add((v.camera_id, v.roi_id))
@@ -797,13 +837,17 @@ class ZoneEventAggregator:
             total_visits = len(roi_visits)
             track_counts = Counter(v.track_id for v in roi_visits)
             shared_track_visits = sum(1 for v in roi_visits if track_counts[v.track_id] > 1)
+            skipped_str = ""
+            if getattr(self.config, "publish", None) and self.config.publish.enabled and self.skipped_relative_ts_count > 0:
+                skipped_str = f", skipped_relative_ts={self.skipped_relative_ts_count}"
             logger.info(
-                "ZoneEventAggregator end-of-run summary [camera=%s, roi=%s]: total_raw_flips=%d, total_visits=%d, shared_track_visits=%d",
+                "ZoneEventAggregator end-of-run summary [camera=%s, roi=%s]: total_raw_flips=%d, total_visits=%d, shared_track_visits=%d%s",
                 c_id,
                 r_id,
                 total_raw_flips,
                 total_visits,
                 shared_track_visits,
+                skipped_str,
             )
 
     def dump_ledger_csv(
@@ -879,3 +923,33 @@ class ZoneEventAggregator:
         self._prev_membership.clear()
         self._polygon_cache.clear()
         self._bbox_height_warned = False
+        self._end_of_run_summary_logged = False
+
+    def get_roi_counters(self, camera_id: str, roi_id: str) -> Optional[RoiCounters]:
+        """Return the current RoiCounters for (camera_id, roi_id) if existing."""
+        return self._counters.get((camera_id, roi_id))
+
+    def get_open_visits_snapshot(
+        self, camera_id: str, roi_id: str, current_ts: float, engine_id: str
+    ) -> List[Dict[str, Any]]:
+        """Return list of open visit dicts for snapshot: [{visit_id, t_in_utc, dwell_s}]."""
+        from camera_analytics.analytics.zone_events.publisher import format_utc_iso
+
+        visits: List[Dict[str, Any]] = []
+        for (cam, roi, tid), state in self._active_states.items():
+            if cam == camera_id and roi == roi_id and state.confirmed:
+                t_in_s = state.first_seen_inside_s
+                t_in_ms = int(round(t_in_s * 1000))
+                dwell = max(0.0, current_ts - t_in_s)
+                v_id = f"{engine_id}:{camera_id}:{roi_id}:{state.track_id}:{t_in_ms}"
+                t_in_utc = format_utc_iso(t_in_s)
+                visits.append({
+                    "visit_id": v_id,
+                    "t_in_utc": t_in_utc,
+                    "dwell_s": round(dwell, 1),
+                })
+        return visits
+
+    def get_counts_since_utc(self, camera_id: str) -> str:
+        """Return counts_since_utc ISO string for the camera."""
+        return self._counts_since_utc.get(camera_id, "")

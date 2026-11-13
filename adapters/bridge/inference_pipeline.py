@@ -75,11 +75,57 @@ class InferencePipeline:
             else ["people_counting", "queue_detection", "loitering_detection"]
         )
 
-        # Optional ZoneEventAggregator (off by default)
-        from camera_analytics.analytics.zone_events import ZoneEventAggregator, ZoneEventsConfig
+        # Optional ZoneEventAggregator and ZoneVisitPublisher (off by default)
+        from camera_analytics.analytics.zone_events import (
+            ZoneEventAggregator,
+            ZoneEventsConfig,
+            ZoneVisitPublisher,
+        )
+
         ze_cfg_dict = self._module_settings.get("zone_events", {})
         self._zone_events_config = ZoneEventsConfig.from_dict(ze_cfg_dict)
-        self._zone_events_aggregator = ZoneEventAggregator(self._zone_events_config) if self._zone_events_config.enabled else None
+
+        self._zone_visit_publisher: Optional[ZoneVisitPublisher] = None
+        if self._zone_events_config.enabled and self._zone_events_config.publish.enabled:
+            comm_mgr = kwargs.get("comm_manager") or self._comm_manager
+
+            resolved_engine_id = (
+                kwargs.get("engine_id")
+                or self._module_settings.get("engine_id")
+                or getattr(getattr(comm_mgr, "_envelope_v1", None), "instance_id", None)
+                or "engine_standalone_01"
+            )
+
+            self._zone_visit_publisher = ZoneVisitPublisher(
+                engine_id=str(resolved_engine_id),
+                camera_id=str(camera.camera_id),
+                comm_manager=comm_mgr,
+                config=self._zone_events_config.publish,
+                get_open_visits_fn=lambda c_id, r_id, ts, e_id: (
+                    self._zone_events_aggregator.get_open_visits_snapshot(c_id, r_id, ts, e_id)
+                    if self._zone_events_aggregator
+                    else []
+                ),
+                get_counters_fn=lambda c_id, r_id: (
+                    self._zone_events_aggregator.get_roi_counters(c_id, r_id)
+                    if self._zone_events_aggregator
+                    else None
+                ),
+                get_counts_since_utc_fn=lambda c_id: (
+                    self._zone_events_aggregator.get_counts_since_utc(c_id)
+                    if self._zone_events_aggregator
+                    else ""
+                ),
+            )
+            on_evt_cb = self._zone_visit_publisher.on_event
+        else:
+            on_evt_cb = None
+
+        self._zone_events_aggregator = (
+            ZoneEventAggregator(self._zone_events_config, on_event=on_evt_cb)
+            if self._zone_events_config.enabled
+            else None
+        )
 
         # Instantiate per-pipeline HumanRuntime facade
         from camera_analytics.core.human.runtime import HumanRuntime
@@ -225,6 +271,7 @@ class InferencePipeline:
             active_tids = {int(t["track_id"]) for t in context.tracks if isinstance(t, dict) and "track_id" in t}
 
             # Feed spatial observations
+            active_zone_ids: list[str] = []
             sp_snap = getattr(context, "spatial_snapshot", None)
             if sp_snap is not None:
                 track_bbox_heights: dict[int, float] = {}
@@ -233,6 +280,16 @@ class InferencePipeline:
                         t_bbox = t.get("bbox")
                         if isinstance(t_bbox, (list, tuple)) and len(t_bbox) >= 4:
                             track_bbox_heights[int(t["track_id"])] = float(t_bbox[3] - t_bbox[1])
+
+                for zone_obj in getattr(sp_snap, "active_zones", []):
+                    z_id = str(getattr(zone_obj, "id", None) or getattr(zone_obj, "zone_id", ""))
+                    if z_id:
+                        active_zone_ids.append(z_id)
+                        if self._zone_visit_publisher is not None:
+                            area_id = getattr(zone_obj, "area_id", None)
+                            if area_id is None and hasattr(zone_obj, "metadata") and isinstance(zone_obj.metadata, dict):
+                                area_id = zone_obj.metadata.get("area_id")
+                            self._zone_visit_publisher.set_zone_area(z_id, area_id)
 
                 for tid, sp_state in getattr(sp_snap, "track_states", {}).items():
                     gp = (
@@ -267,6 +324,17 @@ class InferencePipeline:
                 camera_id=cam_id,
                 timestamp_s=now_ts,
             )
+
+            # Trigger periodic/change snapshot check if visit publisher is active
+            if self._zone_visit_publisher is not None:
+                try:
+                    self._zone_visit_publisher.on_frame(
+                        camera_id=cam_id,
+                        timestamp_s=now_ts,
+                        active_zone_ids=active_zone_ids,
+                    )
+                except Exception as vp_exc:
+                    logger.warning("Error in zone_visit_publisher on_frame in '%s': %s", cam_id, vp_exc)
 
         plugin_events = self._plugin_manager.process(context)
 
@@ -319,6 +387,12 @@ class InferencePipeline:
                 self._zone_events_aggregator.dump_ledger_csv()
             except Exception as ze_exc:
                 logger.warning("Error dumping zone events ledger in '%s': %s", self._camera.camera_id, ze_exc)
+
+        if self._zone_visit_publisher is not None:
+            try:
+                self._zone_visit_publisher.close(timeout=2.0)
+            except Exception as pub_exc:
+                logger.warning("Error stopping zone visit publisher in '%s': %s", self._camera.camera_id, pub_exc)
 
         self._detector.release()
         active_trk_backend = getattr(self._tracker, "active_backend", "N/A")

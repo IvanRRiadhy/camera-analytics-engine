@@ -11,8 +11,14 @@ from camera_analytics.analytics.zone_events.models import (
     ZoneAggregatorEvent,
     ZoneEventAction,
     ZoneEventsConfig,
+    ZoneEventsPublishConfig,
 )
 from camera_analytics.analytics.zone_events.aggregator import ZoneEventAggregator
+from camera_analytics.analytics.zone_events.publisher import (
+    ZoneVisitOutbox,
+    ZoneVisitPublisher,
+    format_utc_iso,
+)
 
 __all__ = [
     "RoiCounters",
@@ -21,6 +27,10 @@ __all__ = [
     "ZoneAggregatorEvent",
     "ZoneEventAction",
     "ZoneEventsConfig",
+    "ZoneEventsPublishConfig",
     "ZoneEventAggregator",
+    "ZoneVisitOutbox",
+    "ZoneVisitPublisher",
+    "format_utc_iso",
 ]
 
