@@ -877,7 +877,7 @@ def test_outbox_retry_skips_non_network_publishers() -> None:
         engine_id="eng_retry_test",
         camera_id="cam_retry_test",
         comm_manager=comm_mgr,
-        config=ZoneEventsPublishConfig(enabled=True),
+        config=ZoneEventsPublishConfig(enabled=True, also_log=True),
     )
 
     publisher.outbox.enqueue("open", {"type": "analytics.visit", "id": "test_retry_1"})

@@ -53,6 +53,7 @@ class FakeCommManager:
         is_snapshot: Optional[bool] = None,
         require_network_confirmation: bool = False,
         is_retry: bool = False,
+        network_only: bool = False,
     ) -> Any:
         self.calls.append({
             "exchange": exchange,
@@ -61,6 +62,7 @@ class FakeCommManager:
             "is_snapshot": is_snapshot,
             "require_network_confirmation": require_network_confirmation,
             "is_retry": is_retry,
+            "network_only": network_only,
         })
         return self.default_result
 
@@ -492,3 +494,87 @@ def test_3c_shutdown_warning_reports_abandoned_pending_not_dropped_zero(caplog):
     assert "shutdown flush timed out" in log_text
     assert "abandoned 1 pending messages" in log_text
     assert "queue overflow drops: 0" in log_text
+
+
+def test_task2_low_disk_network_only_publish_raw_and_also_log():
+    """Verify publish_raw with network_only skips LogPublisher; and also_log controls it."""
+    from camera_analytics.communication.manager import CommunicationManager
+    from camera_analytics.communication.publisher_base import EventPublisher
+
+    class DummyNetworkPublisher(EventPublisher):
+        is_network = True
+
+        def __init__(self):
+            super().__init__(name="rabbitmq", enabled=True)
+            self.delivered = []
+
+        def on_initialize(self, config):
+            pass
+
+        def on_publish_raw(self, exchange, routing_key, payload_dict, **kwargs):
+            self.delivered.append(payload_dict)
+            return True
+
+        def publish(self, event, payload):
+            return True
+
+    class DummyLogPublisher(EventPublisher):
+        is_network = False
+
+        def __init__(self):
+            super().__init__(name="log", enabled=True)
+            self.delivered = []
+
+        def on_initialize(self, config):
+            pass
+
+        def on_publish_raw(self, exchange, routing_key, payload_dict, **kwargs):
+            self.delivered.append(payload_dict)
+            return True
+
+        def publish(self, event, payload):
+            return True
+
+    comm = CommunicationManager()
+    net_pub = DummyNetworkPublisher()
+    log_pub = DummyLogPublisher()
+    comm.publisher_manager.register_publisher(net_pub)
+    comm.publisher_manager.register_publisher(log_pub)
+    comm.start()
+
+    # 1. When network_only=True: log publisher receives 0 messages, RabbitMQ receives all
+    res = comm.publish_raw("cctv.analytics", "analytics.visit", {"msg": 1}, network_only=True)
+    assert res is True
+    assert len(net_pub.delivered) == 1
+    assert len(log_pub.delivered) == 0
+
+    # 2. When network_only=False: both receive
+    res2 = comm.publish_raw("cctv.analytics", "analytics.visit", {"msg": 2}, network_only=False)
+    assert res2 is True
+    assert len(net_pub.delivered) == 2
+    assert len(log_pub.delivered) == 1
+
+    # 3. ZoneVisitPublisher with also_log=False (default) passes network_only=True
+    cfg_default = ZoneEventsPublishConfig(enabled=True, also_log=False)
+    fake_cm = FakeCommManager()
+    pub = ZoneVisitPublisher("eng_01", "cam_01", fake_cm, cfg_default)
+    pub.set_zone_area("z1", None)
+    rec = VisitRecord("cam_01", "z1", 1, 1000000000.0, None, 0.0, VisitKind.ZONE)
+    pub.on_event(ZoneAggregatorEvent(ZoneEventAction.ENTER, rec, 1000000000.0))
+    pub.outbox.flush(timeout=1.0)
+    pub.close()
+    assert len(fake_cm.calls) == 1
+    assert fake_cm.calls[0]["network_only"] is True
+
+    # 4. ZoneVisitPublisher with also_log=True passes network_only=False
+    cfg_also_log = ZoneEventsPublishConfig(enabled=True, also_log=True)
+    fake_cm2 = FakeCommManager()
+    pub2 = ZoneVisitPublisher("eng_01", "cam_01", fake_cm2, cfg_also_log)
+    pub2.set_zone_area("z1", None)
+    pub2.on_event(ZoneAggregatorEvent(ZoneEventAction.ENTER, rec, 1000000000.0))
+    pub2.outbox.flush(timeout=1.0)
+    pub2.close()
+    assert len(fake_cm2.calls) == 1
+    assert fake_cm2.calls[0]["network_only"] is False
+
+    comm.stop()

@@ -180,6 +180,7 @@ class CommunicationManager:
         is_snapshot: Optional[bool] = None,
         require_network_confirmation: bool = False,
         is_retry: bool = False,
+        network_only: bool = False,
     ) -> bool:
         """Publish a raw payload dictionary directly to all active EventPublisher instances using publish_raw template method.
 
@@ -191,6 +192,7 @@ class CommunicationManager:
             require_network_confirmation: If True and network publishers are registered, delivery
                 is only successful if a network publisher confirmed (non-network success does not mask network failure).
             is_retry: If True, skip non-network (local logging) publishers to prevent duplicate local records.
+            network_only: If True, dispatch strictly to network publishers (skips local logging/console).
         """
         if not self._is_running or self._stop_event.is_set():
             return False
@@ -208,8 +210,8 @@ class CommunicationManager:
                 is_net = getattr(pub, "is_network", False)
                 if is_net:
                     has_network = True
-                elif is_retry:
-                    # Skip non-network publishers on outbox retry
+                elif network_only or is_retry:
+                    # Skip non-network publishers if network_only or on outbox retry
                     continue
 
                 try:
@@ -232,8 +234,8 @@ class CommunicationManager:
         for pub_name, pub in self._publisher_manager.publishers.items():
             if getattr(pub, "is_network", False):
                 network_publishers.append((pub_name, pub))
-            elif not is_retry:
-                # Skip non-network publishers on outbox retry
+            elif not (network_only or is_retry):
+                # Skip non-network publishers if network_only or on outbox retry
                 other_publishers.append((pub_name, pub))
 
         has_true = False

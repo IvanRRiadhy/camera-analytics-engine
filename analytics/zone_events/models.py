@@ -96,6 +96,7 @@ class ZoneEventsPublishConfig:
         outbox_max: Maximum capacity of the bounded in-memory outbox (default 1000).
         routing_key: AMQP routing key for visit messages (default "analytics.visit").
         exchange: AMQP exchange for visit messages (default "cctv.analytics").
+        also_log: Whether visit messages should also be written to local LogPublisher (default False).
     """
 
     enabled: bool = False
@@ -104,6 +105,7 @@ class ZoneEventsPublishConfig:
     outbox_max: int = 1000
     routing_key: str = "analytics.visit"
     exchange: str = "cctv.analytics"
+    also_log: bool = False
 
     @classmethod
     def from_dict(cls, data: Optional[dict]) -> ZoneEventsPublishConfig:
@@ -116,6 +118,7 @@ class ZoneEventsPublishConfig:
             outbox_max=int(data.get("outbox_max", 1000)),
             routing_key=str(data.get("routing_key", "analytics.visit")),
             exchange=str(data.get("exchange", "cctv.analytics")),
+            also_log=bool(data.get("also_log", False)),
         )
 
 

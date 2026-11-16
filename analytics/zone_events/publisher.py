@@ -58,12 +58,14 @@ class ZoneVisitOutbox:
         routing_key: str = "analytics.visit",
         max_size: int = 1000,
         drain_interval_s: float = 0.05,
+        also_log: bool = False,
     ) -> None:
         self._comm_manager = comm_manager
         self._exchange = exchange
         self._routing_key = routing_key
         self._max_size = max(1, int(max_size))
         self._drain_interval_s = drain_interval_s
+        self._also_log = bool(also_log)
 
         self._queue: List[Dict[str, Any]] = []
         self._lock = threading.Lock()
@@ -204,6 +206,7 @@ class ZoneVisitOutbox:
             item["attempts"] = attempts + 1
 
             res: Optional[bool] = False
+            network_only = not self._also_log
             try:
                 if hasattr(self._comm_manager, "publish_raw"):
                     try:
@@ -214,14 +217,25 @@ class ZoneVisitOutbox:
                             is_snapshot=False,
                             require_network_confirmation=True,
                             is_retry=is_retry,
+                            network_only=network_only,
                         )
                     except TypeError:
-                        res = self._comm_manager.publish_raw(
-                            exchange=self._exchange,
-                            routing_key=self._routing_key,
-                            payload_dict=payload,
-                            is_snapshot=False,
-                        )
+                        try:
+                            res = self._comm_manager.publish_raw(
+                                exchange=self._exchange,
+                                routing_key=self._routing_key,
+                                payload_dict=payload,
+                                is_snapshot=False,
+                                require_network_confirmation=True,
+                                is_retry=is_retry,
+                            )
+                        except TypeError:
+                            res = self._comm_manager.publish_raw(
+                                exchange=self._exchange,
+                                routing_key=self._routing_key,
+                                payload_dict=payload,
+                                is_snapshot=False,
+                            )
                 else:
                     res = False
             except Exception as exc:
@@ -353,6 +367,7 @@ class ZoneVisitPublisher:
             exchange=self.config.exchange,
             routing_key=self.config.routing_key,
             max_size=self.config.outbox_max,
+            also_log=self.config.also_log,
         )
         self.outbox.start()
 
