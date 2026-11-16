@@ -16,9 +16,15 @@ def _resolve_default_path(env_var: str, default_rel: str) -> str:
         exe_dir = Path(sys.executable).resolve().parent
         filename = os.path.basename(default_rel)
         return str(exe_dir / "models" / "lpr" / filename)
-    import anpr_v2
-    anpr_root = os.environ.get("ANPR_ROOT", str(Path(anpr_v2.__file__).resolve().parent.parent))
-    return os.path.join(anpr_root, default_rel)
+    anpr_root = os.environ.get("ANPR_PATH") or os.environ.get("ANPR_ROOT")
+    if anpr_root:
+        return os.path.join(anpr_root, default_rel)
+    try:
+        import anpr_v2
+        anpr_root = str(Path(anpr_v2.__file__).resolve().parent.parent)
+        return os.path.join(anpr_root, default_rel)
+    except (ImportError, AttributeError):
+        return default_rel
 
 
 @dataclass

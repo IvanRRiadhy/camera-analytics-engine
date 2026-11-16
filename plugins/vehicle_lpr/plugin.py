@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -67,6 +68,22 @@ class VehicleLPRPlugin(BaseAnalyticsPlugin):
         self.context = context
         pipeline_id = getattr(context, "pipeline_id", "pipeline_default")
         logger.info("[Plugin:Vehicle LPR] Initializing in pipeline '%s'...", pipeline_id)
+
+        # Lazy ANPR_PATH resolution & optional check
+        anpr_path = os.environ.get("ANPR_PATH")
+        if anpr_path and anpr_path not in sys.path and os.path.exists(anpr_path):
+            sys.path.insert(0, anpr_path)
+
+        try:
+            import anpr_v2
+        except ImportError as imp_exc:
+            logger.warning(
+                "[Plugin:Vehicle LPR] anpr_v2 package not found (%s). Set ANPR_PATH to enable vehicle_lpr. Disabling plugin.",
+                imp_exc,
+            )
+            self.shutdown()
+            self.state = PluginState.STOPPED
+            return False
 
         # Merge configuration from PluginContext.config or context.pipeline_config if available
         raw_cfg = getattr(context, "config", {})

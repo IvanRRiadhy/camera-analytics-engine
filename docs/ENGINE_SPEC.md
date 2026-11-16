@@ -115,6 +115,8 @@ Standalone Mode:
   - `pika>=1.3.0` (RabbitMQ AMQP client)
   - `paho-mqtt>=1.6.0`, `requests>=2.31.0`
   - `tzdata>=2025.1` (IANA timezone database)
+- **Optional Plugin Dependencies**:
+  - `anpr_v2`: Indonesian License Plate Recognition library (required only if `vehicle_lpr` module is enabled). Resolvable via environment variable `ANPR_PATH` pointing to the root of `anpr_v2` (e.g. `ANPR_PATH=E:\ANPR`), or by installing `anpr_v2` into the environment. If missing, `vehicle_lpr` cleanly logs a warning and disables itself without failing non-LPR runs or `--verify` (`camera_analytics/plugins/vehicle_lpr/plugin.py:70-85`).
 - **Model Files and Locations**:
   - `yolo26m-pose.pt` / `yolov8n-pose.pt`: Base weights placed in working directory or `models/` (`camera_analytics/bootstrap/resource_manager.py:100-120`).
   - `camera_analytics/models/face/face_detection_yunet_2023mar.onnx`

@@ -175,6 +175,9 @@ def main(max_run_sec: Optional[float] = None) -> int:
                 require_lpr = True
 
         if require_lpr:
+            anpr_path = os.environ.get("ANPR_PATH")
+            if anpr_path and anpr_path not in sys.path and os.path.exists(anpr_path):
+                sys.path.insert(0, anpr_path)
             try:
                 import camera_analytics.plugins.vehicle_lpr.plugin  # noqa: F401
                 import anpr_v2  # noqa: F401

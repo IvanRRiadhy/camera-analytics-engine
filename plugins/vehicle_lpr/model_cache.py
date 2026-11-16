@@ -1,4 +1,6 @@
 import logging
+import os
+import sys
 import threading
 from typing import Dict, Any, Tuple, Optional
 import torch
@@ -45,7 +47,15 @@ class SharedModelCache:
         key = (str(weights), str(device), int(imgsz), float(conf))
         with cls._instance_lock:
             if key not in cls._reader_cache:
-                from anpr_v2.reader import CharDetectorReader
+                anpr_path = os.environ.get("ANPR_PATH")
+                if anpr_path and anpr_path not in sys.path and os.path.exists(anpr_path):
+                    sys.path.insert(0, anpr_path)
+                try:
+                    from anpr_v2.reader import CharDetectorReader
+                except ImportError as exc:
+                    raise ImportError(
+                        f"Failed to import anpr_v2.reader: {exc}. Ensure anpr_v2 is installed or ANPR_PATH is set."
+                    ) from exc
                 logger.info("[Plugin:Vehicle LPR] Loading CharDetectorReader from '%s' on device %s...", weights, device)
                 reader = CharDetectorReader(
                     weights_path=weights,

@@ -677,18 +677,20 @@ class TestTNKBParserParity(unittest.TestCase):
         """In-repo TNKB decomposition matches reference TNKBParser; sys.path and sys.modules remain unchanged."""
         import subprocess
 
-        ref_path = r"E:\ANPR\research\step_4_14_validation_engine"
+        anpr_dir = os.environ.get("ANPR_PATH", r"E:\ANPR")
+        ref_path = os.path.join(anpr_dir, "research", "step_4_14_validation_engine")
         if not os.path.exists(os.path.join(ref_path, "tnkb_parser.py")):
-            self.skipTest("Reference TNKB parser not present at E:\\ANPR path")
+            self.skipTest(f"Reference TNKB parser not present at {anpr_dir}")
 
         path_before = list(sys.path)
         modules_before = set(sys.modules.keys())
 
+        escaped_anpr = anpr_dir.replace("\\", "\\\\")
         sub_code = """
 import os
 import sys
 
-sys.path.insert(0, r"E:\\ANPR")
+sys.path.insert(0, r"__ANPR_PATH__")
 sys.path.insert(0, r"E:\\CCTV Analytics")
 
 try:
@@ -716,7 +718,7 @@ for p in plates:
     assert sfx == comp.suffix, f"Suffix mismatch on {p}: {sfx} vs {comp.suffix}"
 
 print("PARITY_PASSED")
-"""
+""".replace("__ANPR_PATH__", escaped_anpr)
         proc = subprocess.run([sys.executable, "-c", sub_code], capture_output=True, text=True)
         if "SKIPPED" in proc.stdout:
             self.skipTest(proc.stdout.strip())

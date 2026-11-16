@@ -1,5 +1,7 @@
 import unittest
 import numpy as np
+import os
+import sys
 import time
 
 from camera_analytics.plugins.framework.context import PluginContext
@@ -10,7 +12,17 @@ from camera_analytics.plugins.vehicle_lpr.plugin import VehicleLPRPlugin
 from camera_analytics.plugins.vehicle_lpr.config import VehicleLPRConfig
 from camera_analytics.plugins.vehicle_lpr.tracker import PlateIoUTracker
 from camera_analytics.plugins.vehicle_lpr.model_cache import SharedModelCache
-from anpr_v2.reader import ReaderOutput
+
+anpr_path = os.environ.get("ANPR_PATH")
+if anpr_path and anpr_path not in sys.path and os.path.exists(anpr_path):
+    sys.path.insert(0, anpr_path)
+
+try:
+    from anpr_v2.reader import ReaderOutput
+    _HAS_ANPR = True
+except ImportError:
+    _HAS_ANPR = False
+    ReaderOutput = None
 
 
 class StubPlateDetector:
@@ -61,6 +73,8 @@ class StubCharReader:
 
 class TestVehicleLPRPluginUnit(unittest.TestCase):
     def setUp(self):
+        if not _HAS_ANPR:
+            self.skipTest("anpr_v2 is not installed or ANPR_PATH is not set")
         SharedModelCache._detector_cache.clear()
         SharedModelCache._reader_cache.clear()
         SharedModelCache._ref_counts = {"detector": 0, "reader": 0}
