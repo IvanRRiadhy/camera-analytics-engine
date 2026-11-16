@@ -198,6 +198,8 @@ class VehicleLPRPlugin(BaseAnalyticsPlugin):
             attributes["finalized_on_expiry"] = True
 
         snapshot_path = None
+        # Legacy snapshot saving: only when save_snapshots is configured on plugin
+        # and central hook is not handling it
         if self.config.save_snapshots and self.config.snapshot_dir and crop is not None and crop.size > 0:
             try:
                 s_dir = Path(self.config.snapshot_dir)
@@ -212,7 +214,7 @@ class VehicleLPRPlugin(BaseAnalyticsPlugin):
             except Exception as snap_exc:
                 logger.warning("[Plugin:Vehicle LPR] Snapshot write failed: %s", snap_exc)
 
-        return BaseRuntimeEvent(
+        event = BaseRuntimeEvent(
             camera_id=str(getattr(context, "camera_id", "cam_default")),
             pipeline_assignment_id=str(getattr(context, "pipeline_id", "pipeline_default")),
             plugin_name="Vehicle LPR",
@@ -223,6 +225,14 @@ class VehicleLPRPlugin(BaseAnalyticsPlugin):
             snapshot_path=snapshot_path,
             attributes=attributes,
         )
+
+        # Slice E2: attach _snapshot_source with crop for EventSnapshotHook
+        if crop is not None and crop.size > 0:
+            setattr(event, "_snapshot_source", {
+                "crop": crop.copy(),
+            })
+
+        return event
 
     def process(self, context: Any) -> List[BaseRuntimeEvent]:
         """Process unified frame context and emit verified Vehicle LPR runtime events."""
@@ -323,6 +333,15 @@ class VehicleLPRPlugin(BaseAnalyticsPlugin):
                             if (now_ts - last_seen) >= self.config.cooldown_s:
                                 best = v_res.best_reading or {}
                                 plate_conf = float(best.get("mean_box_conf_all", 0.90))
+                                # Retrieve saved crop from best matching observation if available
+                                best_crop = None
+                                if getattr(v_engine, "observations", None):
+                                    matching_obs = [o for o in v_engine.observations if o.get("raw_text") == plate_str and "crop" in o]
+                                    if matching_obs:
+                                        best_crop = matching_obs[0]["crop"]
+                                    elif "crop" in v_engine.observations[-1]:
+                                        best_crop = v_engine.observations[-1]["crop"]
+
                                 exp_evt = self._build_lpr_event(
                                     context=context,
                                     plate_str=plate_str,
@@ -331,7 +350,7 @@ class VehicleLPRPlugin(BaseAnalyticsPlugin):
                                     voting_res=v_res,
                                     track_bbox=exp_t.bbox,
                                     frame_shape=(h, w),
-                                    crop=None,
+                                    crop=best_crop,
                                     track_conf=exp_t.conf,
                                     now_ts=now_ts,
                                     finalized_on_expiry=True,
@@ -469,6 +488,8 @@ class VehicleLPRPlugin(BaseAnalyticsPlugin):
                     sharpness=sharpness,
                     timestamp=now_ts,
                 )
+                if getattr(engine, "observations", None) and crop is not None and crop.size > 0:
+                    engine.observations[-1]["crop"] = crop.copy()
 
                 # Check for consensus: strict winner_share > min_winner_share and >= min_observations
                 voting_res = engine.compute_consensus()
