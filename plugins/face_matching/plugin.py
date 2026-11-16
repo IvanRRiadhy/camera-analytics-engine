@@ -418,6 +418,29 @@ class FaceMatchingPlugin(BaseAnalyticsPlugin):
                                 "metadata": clean_meta,
                             },
                         )
+                        # Slice E2: attach _snapshot_source with frame copy and face_box
+                        # Bounded max 1280 width to preserve memory
+                        snap_frame = frame
+                        max_snap_w = 1280
+                        if w > max_snap_w:
+                            snap_h = int(round(h * (max_snap_w / w)))
+                            snap_frame = cv2.resize(frame, (max_snap_w, snap_h), interpolation=cv2.INTER_AREA)
+                            scale_factor = max_snap_w / w
+                            fb_scaled = [
+                                int(round(track.x1 * scale_factor)),
+                                int(round(track.y1 * scale_factor)),
+                                int(round(tw * scale_factor)),
+                                int(round(th * scale_factor)),
+                            ]
+                        else:
+                            snap_frame = frame.copy()
+                            fb_scaled = [int(track.x1), int(track.y1), int(tw), int(th)]
+
+                        setattr(event, "_snapshot_source", {
+                            "frame": snap_frame,
+                            "face_box": fb_scaled,
+                        })
+
                         setattr(event, "frame_number", frame_idx)
                         if hasattr(event, "metadata") and isinstance(event.metadata, dict):
                             event.metadata["frame_number"] = frame_idx
