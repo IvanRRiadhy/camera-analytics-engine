@@ -109,6 +109,11 @@ class EventEnvelopeV1:
         self._mode = mode
 
     @property
+    def mode(self) -> str:
+        """Return the deployment mode (e.g. 'standalone' or 'enterprise')."""
+        return self._mode
+
+    @property
     def application_id(self) -> str:
         """Return the pre-resolved application_id."""
         return self._application_id or "00000000-0000-0000-0000-000000000000"

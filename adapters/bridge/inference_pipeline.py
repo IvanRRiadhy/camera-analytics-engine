@@ -59,6 +59,7 @@ class InferencePipeline:
         zone_engine: Any = None,
         aggregator: Any = None,
         module_settings: Optional[dict[str, Any]] = None,
+        engine_id: Optional[str] = None,
     ) -> None:
         self._camera = camera
         self._gpu_id = gpu_id
@@ -66,6 +67,7 @@ class InferencePipeline:
         self._zone_engine = zone_engine
         self._aggregator = aggregator
         self._module_settings = module_settings or {}
+        self._engine_id = engine_id
         self._detector = detector or self._create_default_detector()
         self._tracker = tracker or self._create_default_tracker()
         self._comm_manager = comm_manager or CommunicationManager.get_instance()
@@ -89,11 +91,45 @@ class InferencePipeline:
         if self._zone_events_config.enabled and self._zone_events_config.publish.enabled:
             comm_mgr = self._comm_manager
 
-            resolved_engine_id = (
-                self._module_settings.get("engine_id")
-                or getattr(getattr(comm_mgr, "_envelope_v1", None), "instance_id", None)
-                or "engine_standalone_01"
+            envelope = getattr(comm_mgr, "_envelope_v1", None)
+            env_instance_id = getattr(envelope, "instance_id", None)
+            env_mode = getattr(envelope, "mode", getattr(envelope, "_mode", None))
+            is_enterprise = (
+                str(env_mode).lower() == "enterprise"
+                or getattr(comm_mgr, "is_enterprise", False)
+                or getattr(envelope, "is_enterprise", False)
             )
+
+            mod_engine_id = self._module_settings.get("engine_id")
+            resolved_engine_id: Optional[str] = None
+
+            if is_enterprise:
+                # Enterprise: registration/heartbeat envelope instance_id takes priority over module_settings
+                if env_instance_id:
+                    if mod_engine_id and mod_engine_id != env_instance_id:
+                        logger.warning(
+                            "Enterprise engine_id mismatch: module_settings specifies '%s', "
+                            "but enterprise envelope registration '%s' takes priority. Using envelope instance_id.",
+                            mod_engine_id,
+                            env_instance_id,
+                        )
+                    resolved_engine_id = env_instance_id
+                elif mod_engine_id:
+                    resolved_engine_id = mod_engine_id
+                elif self._engine_id:
+                    resolved_engine_id = self._engine_id
+                else:
+                    resolved_engine_id = "engine_standalone_01"
+            else:
+                # Standalone: module_settings["engine_id"] only as override over standalone config engine_id
+                if mod_engine_id:
+                    resolved_engine_id = mod_engine_id
+                elif self._engine_id:
+                    resolved_engine_id = self._engine_id
+                elif env_instance_id and env_instance_id != "engine_edge_01":
+                    resolved_engine_id = env_instance_id
+                else:
+                    resolved_engine_id = "engine_standalone_01"
 
             self._zone_visit_publisher = ZoneVisitPublisher(
                 engine_id=str(resolved_engine_id),

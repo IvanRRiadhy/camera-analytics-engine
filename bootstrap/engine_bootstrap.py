@@ -268,6 +268,7 @@ class EngineBootstrap:
             privacy_config=privacy_cfg,
             instance_id=snapshot.engine.engine_id,
             application_id=snapshot.engine.application_id,
+            mode=snapshot.engine.mode,
         )
 
         logger.info(

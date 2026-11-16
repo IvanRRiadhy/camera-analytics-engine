@@ -578,3 +578,191 @@ def test_task2_low_disk_network_only_publish_raw_and_also_log():
     assert fake_cm2.calls[0]["network_only"] is False
 
     comm.stop()
+
+
+def test_engine_id_resolution_enterprise_envelope_wins_over_module_settings(caplog):
+    """Enterprise envelope instance_id must take priority over module_settings['engine_id'], logging a warning."""
+    from camera_analytics.adapters.bridge.inference_pipeline import InferencePipeline
+    from camera_analytics.models.camera import Camera
+    from camera_analytics.communication.envelope import EventEnvelopeV1
+
+    fake_cm = FakeCommManager()
+    fake_cm._envelope_v1 = EventEnvelopeV1(instance_id="enterprise_guid_12345", mode="enterprise")
+
+    cam = Camera(
+        camera_id="cam_ent_01",
+        name="Lobby",
+        source="rtsp://dummy",
+    )
+
+    mod_settings = {
+        "engine_id": "module_settings_override",
+        "zone_events": {"enabled": True, "publish": {"enabled": True}},
+    }
+
+    with caplog.at_level(logging.WARNING):
+        pipeline = InferencePipeline(
+            camera=cam,
+            detector=MagicMock(),
+            tracker=MagicMock(),
+            comm_manager=fake_cm,
+            module_settings=mod_settings,
+            engine_id="bootstrap_config_id",
+        )
+
+    assert pipeline._zone_visit_publisher is not None
+    assert pipeline._zone_visit_publisher.engine_id == "enterprise_guid_12345"
+    assert "Enterprise engine_id mismatch" in caplog.text
+    assert "module_settings_override" in caplog.text
+    assert "enterprise_guid_12345" in caplog.text
+    pipeline._zone_visit_publisher.close()
+
+
+def test_engine_id_resolution_standalone_config_used():
+    """Standalone mode uses engine_id from standalone config when module_settings does not specify it."""
+    from camera_analytics.adapters.bridge.inference_pipeline import InferencePipeline
+    from camera_analytics.models.camera import Camera
+    from camera_analytics.communication.envelope import EventEnvelopeV1
+
+    fake_cm = FakeCommManager()
+    fake_cm._envelope_v1 = EventEnvelopeV1(instance_id="engine_edge_01", mode="standalone")
+
+    cam = Camera(
+        camera_id="cam_std_01",
+        name="Lobby",
+        source="rtsp://dummy",
+    )
+
+    mod_settings = {
+        "zone_events": {"enabled": True, "publish": {"enabled": True}},
+    }
+
+    pipeline = InferencePipeline(
+        camera=cam,
+        detector=MagicMock(),
+        tracker=MagicMock(),
+        comm_manager=fake_cm,
+        module_settings=mod_settings,
+        engine_id="configured_standalone_engine_99",
+    )
+
+    assert pipeline._zone_visit_publisher is not None
+    assert pipeline._zone_visit_publisher.engine_id == "configured_standalone_engine_99"
+    pipeline._zone_visit_publisher.close()
+
+
+def test_engine_id_resolution_standalone_module_settings_override():
+    """Standalone module_settings['engine_id'] overrides the standalone config engine_id."""
+    from camera_analytics.adapters.bridge.inference_pipeline import InferencePipeline
+    from camera_analytics.models.camera import Camera
+    from camera_analytics.communication.envelope import EventEnvelopeV1
+
+    fake_cm = FakeCommManager()
+    fake_cm._envelope_v1 = EventEnvelopeV1(instance_id="configured_standalone_engine_99", mode="standalone")
+
+    cam = Camera(
+        camera_id="cam_std_02",
+        name="Lobby",
+        source="rtsp://dummy",
+    )
+
+    mod_settings = {
+        "engine_id": "standalone_explicit_override",
+        "zone_events": {"enabled": True, "publish": {"enabled": True}},
+    }
+
+    pipeline = InferencePipeline(
+        camera=cam,
+        detector=MagicMock(),
+        tracker=MagicMock(),
+        comm_manager=fake_cm,
+        module_settings=mod_settings,
+        engine_id="configured_standalone_engine_99",
+    )
+
+    assert pipeline._zone_visit_publisher is not None
+    assert pipeline._zone_visit_publisher.engine_id == "standalone_explicit_override"
+    pipeline._zone_visit_publisher.close()
+
+
+def test_engine_id_resolution_default_when_nothing_configured(caplog):
+    """Default 'engine_standalone_01' is used only when nothing configured, logging a one-time warning."""
+    from camera_analytics.adapters.bridge.inference_pipeline import InferencePipeline
+    from camera_analytics.models.camera import Camera
+    from camera_analytics.communication.envelope import EventEnvelopeV1
+
+    fake_cm = FakeCommManager()
+    fake_cm._envelope_v1 = EventEnvelopeV1(instance_id=None, mode="standalone")
+
+    cam = Camera(
+        camera_id="cam_std_03",
+        name="Lobby",
+        source="rtsp://dummy",
+    )
+
+    mod_settings = {
+        "zone_events": {"enabled": True, "publish": {"enabled": True}},
+    }
+
+    ZoneVisitPublisher._warned_default_engine_id = False
+    with caplog.at_level(logging.WARNING):
+        pipeline = InferencePipeline(
+            camera=cam,
+            detector=MagicMock(),
+            tracker=MagicMock(),
+            comm_manager=fake_cm,
+            module_settings=mod_settings,
+            engine_id=None,
+        )
+
+    assert pipeline._zone_visit_publisher is not None
+    assert pipeline._zone_visit_publisher.engine_id == "engine_standalone_01"
+    assert "default engine_id 'engine_standalone_01' is being used" in caplog.text
+    pipeline._zone_visit_publisher.close()
+
+
+def test_engine_id_resolution_visit_id_prefix_equals_resolved_engine_id():
+    """visit_id prefix must match the resolved engine_id."""
+    from camera_analytics.adapters.bridge.inference_pipeline import InferencePipeline
+    from camera_analytics.models.camera import Camera
+    from camera_analytics.communication.envelope import EventEnvelopeV1
+
+    fake_cm = FakeCommManager()
+    fake_cm._envelope_v1 = EventEnvelopeV1(instance_id="engine_edge_01", mode="standalone")
+
+    cam = Camera(
+        camera_id="cam_visit_prefix_01",
+        name="Lobby",
+        source="rtsp://dummy",
+    )
+
+    expected_engine_id = "engine_unique_prefix_test"
+    mod_settings = {
+        "zone_events": {"enabled": True, "publish": {"enabled": True}},
+    }
+
+    pipeline = InferencePipeline(
+        camera=cam,
+        detector=MagicMock(),
+        tracker=MagicMock(),
+        comm_manager=fake_cm,
+        module_settings=mod_settings,
+        engine_id=expected_engine_id,
+    )
+
+    pub = pipeline._zone_visit_publisher
+    pub.set_zone_area("zone_north", "area_lobby")
+
+    # Send an ENTER event
+    rec = VisitRecord("cam_visit_prefix_01", "zone_north", 42, 1000000000.123, None, 0.0, VisitKind.ZONE)
+    evt = ZoneAggregatorEvent(ZoneEventAction.ENTER, rec, 1000000000.123)
+    pub.on_event(evt)
+
+    pub.outbox.flush(timeout=1.0)
+    pub.close()
+
+    assert len(fake_cm.calls) == 1
+    call_payload = fake_cm.calls[0]["payload_dict"]
+    visit_id = call_payload["visit_id"]
+    assert visit_id.startswith(f"{expected_engine_id}:cam_visit_prefix_01:zone_north:42:")
+
