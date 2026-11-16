@@ -45,9 +45,17 @@ class RabbitMQPublisher(EventPublisher):
         vhost: str = "cctv_vhost",
         username: Optional[str] = None,
         password: Optional[str] = None,
+        publish_interval_seconds: float = 2.0,
+        ignore_change_detection: bool = False,
         **kwargs: Any,
     ) -> None:
-        super().__init__(name=name, enabled=enabled, **kwargs)
+        super().__init__(
+            name=name,
+            enabled=enabled,
+            publish_interval_seconds=publish_interval_seconds,
+            ignore_change_detection=ignore_change_detection,
+            **kwargs,
+        )
         self._host = host
         self._port = port
         self._vhost = vhost
@@ -67,6 +75,10 @@ class RabbitMQPublisher(EventPublisher):
         self._vhost = config.get("vhost", self._vhost)
         self._username = config.get("username", self._username)
         self._password = config.get("password", self._password)
+        if "publish_interval_seconds" in config:
+            self.publish_interval_seconds = float(config["publish_interval_seconds"])
+        if "ignore_change_detection" in config:
+            self.ignore_change_detection = bool(config["ignore_change_detection"])
 
     def start(self) -> None:
         """Start the publisher client and establish broker connection."""
@@ -133,8 +145,14 @@ class RabbitMQPublisher(EventPublisher):
         t_start = time.time()
 
         with self._lock:
-            if self._channel is None or not self._channel.is_open or self._pika is None:
-                logger.debug("RabbitMQPublisher [%s] Channel closed or disconnected. Skipped publish to '%s'/'%s'.", self.name, exchange, routing_key)
+            if self._channel is None or not getattr(self._channel, "is_open", False) or self._pika is None:
+                try:
+                    self.on_start()
+                except Exception:
+                    self.metrics.record_failure("Channel closed or disconnected")
+                    return False
+
+            if self._channel is None or not getattr(self._channel, "is_open", False):
                 self.metrics.record_failure("Channel closed or disconnected")
                 return False
 
@@ -165,6 +183,18 @@ class RabbitMQPublisher(EventPublisher):
                 self._is_healthy = False
                 self.metrics.record_failure(str(exc))
                 logger.error("RabbitMQPublisher '%s' publish failed: %s", self.name, exc)
+                try:
+                    if self._channel is not None and getattr(self._channel, "is_open", False):
+                        self._channel.close()
+                except Exception:
+                    pass
+                try:
+                    if self._connection is not None and getattr(self._connection, "is_open", False):
+                        self._connection.close()
+                except Exception:
+                    pass
+                self._channel = None
+                self._connection = None
                 return False
 
     def publish(self, event: StandardAnalyticsEvent, serialized_payload: str) -> bool:

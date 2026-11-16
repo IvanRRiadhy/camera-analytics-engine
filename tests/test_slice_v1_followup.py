@@ -1,0 +1,494 @@
+"""
+Tests for Slice V1 follow-up:
+1. Regression tests for pre-fix bugs:
+   - distance_exit close reaches on_event and outbox.
+   - InferencePipeline with zone_events.publish.enabled=true publishes open+close.
+   - RabbitMQPublisher accepts publish_interval_seconds from config.
+2. Single choke point audit tests for ZoneEventAggregator event dispatching:
+   - open: persistence, far_enter, carried_over
+   - close: grace_expired (outside), distance_exit, day_rollover, shutdown, track lost
+3. Consistent ms rounding for visit_id & t_in_utc, counts_since_utc with ms, shutdown warning rename.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import time
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+from unittest.mock import MagicMock
+
+import numpy as np
+import pytest
+
+from camera_analytics.analytics.zone_events import (
+    RoiCounters,
+    VisitKind,
+    VisitRecord,
+    ZoneAggregatorEvent,
+    ZoneEventAction,
+    ZoneEventsConfig,
+    ZoneEventsPublishConfig,
+    ZoneEventAggregator,
+    ZoneVisitOutbox,
+    ZoneVisitPublisher,
+    format_utc_iso,
+)
+from camera_analytics.communication.publishers.rabbitmq_publisher import RabbitMQPublisher
+
+
+class FakeCommManager:
+    """Mock CommunicationManager capturing publish_raw calls."""
+
+    def __init__(self, default_result: Any = True) -> None:
+        self.default_result = default_result
+        self.calls: List[Dict[str, Any]] = []
+
+    def publish_raw(
+        self,
+        exchange: str,
+        routing_key: str,
+        payload_dict: Dict[str, Any],
+        is_snapshot: Optional[bool] = None,
+        require_network_confirmation: bool = False,
+        is_retry: bool = False,
+    ) -> Any:
+        self.calls.append({
+            "exchange": exchange,
+            "routing_key": routing_key,
+            "payload_dict": payload_dict,
+            "is_snapshot": is_snapshot,
+            "require_network_confirmation": require_network_confirmation,
+            "is_retry": is_retry,
+        })
+        return self.default_result
+
+
+# ============================================================================
+# 1. Regression Tests
+# ============================================================================
+
+def test_1a_distance_exit_reaches_on_event_and_outbox():
+    """Verify distance_exit close event reaches on_event and outbox (pre-fix bug)."""
+    dispatched_events: List[ZoneAggregatorEvent] = []
+    fake_comm = FakeCommManager()
+    pub = ZoneVisitPublisher(
+        engine_id="eng_01",
+        camera_id="cam_01",
+        comm_manager=fake_comm,
+        config=ZoneEventsPublishConfig(enabled=True),
+    )
+    pub.set_zone_area("roi_1", area_id="area_1")
+
+    def on_event_handler(evt: ZoneAggregatorEvent) -> None:
+        dispatched_events.append(evt)
+        pub.on_event(evt)
+
+    cfg = ZoneEventsConfig(
+        enabled=True,
+        min_persistence_s=0.0,
+        exit_grace_s=10.0,
+        far_exit=15.0,
+    )
+    agg = ZoneEventAggregator(config=cfg, on_event=on_event_handler)
+    poly = np.array([[0, 0], [100, 0], [100, 100], [0, 100]], dtype=np.float32)
+
+    # 1. Open visit at t=1000000000.0 (inside: x=50, y=50)
+    agg.process_observation(
+        camera_id="cam_01",
+        roi_id="roi_1",
+        track_id=1,
+        timestamp_s=1000000000.0,
+        inside=True,
+        ground_point=(50.0, 50.0),
+        polygon=poly,
+    )
+    assert len(dispatched_events) == 1
+    assert dispatched_events[0].action == ZoneEventAction.ENTER
+
+    # 2. Distance exit at t=1000000002.0 (outside: x=120, y=50 -> dist = -20px <= -15px far_exit)
+    agg.process_observation(
+        camera_id="cam_01",
+        roi_id="roi_1",
+        track_id=1,
+        timestamp_s=1000000002.0,
+        inside=False,
+        ground_point=(120.0, 50.0),
+        polygon=poly,
+    )
+
+    # Must have reached on_event
+    assert len(dispatched_events) == 2
+    close_evt = dispatched_events[1]
+    assert close_evt.action == ZoneEventAction.EXIT
+    assert close_evt.visit.close_reason == "distance_exit"
+
+    # Must have reached outbox
+    pub.outbox.flush(timeout=1.0)
+    pub.close()
+    close_calls = [
+        c for c in fake_comm.calls
+        if c["payload_dict"].get("event") == "close"
+    ]
+    assert len(close_calls) == 1
+    assert close_calls[0]["payload_dict"]["close_reason"] == "distance_exit"
+
+
+def test_1b_inference_pipeline_publishes_open_and_close_for_scripted_track():
+    """Verify InferencePipeline with zone_events.publish.enabled=true publishes open+close (pre-fix kwargs bug)."""
+    from camera_analytics.adapters.bridge.inference_pipeline import InferencePipeline
+    from camera_analytics.models.camera import Camera
+
+    cam = Camera(
+        camera_id="cam_pipe_01",
+        name="Pipe Cam",
+        source="0",
+    )
+    fake_comm = FakeCommManager()
+    zone_mgr = MagicMock()
+    zone_mgr.get_active_zones_for_camera.return_value = ["roi_test"]
+    zone_mgr.get_zone_polygon.return_value = [(0, 0), (100, 0), (100, 100), (0, 100)]
+    zone_mgr.get_camera_zones.return_value = {}
+
+    zone_engine = MagicMock()
+    # Mock detector and tracker
+    detector = MagicMock()
+    detector.detect.return_value = []
+    tracker = MagicMock()
+    tracker.active_backend = "mock"
+    tracker.reset.return_value = None
+
+    pipeline = InferencePipeline(
+        camera=cam,
+        gpu_id=0,
+        zone_manager=zone_mgr,
+        zone_engine=zone_engine,
+        detector=detector,
+        tracker=tracker,
+        enabled_modules=["zone_events"],
+        module_settings={
+            "zone_events": {
+                "enabled": True,
+                "min_persistence_s": 0.0,
+                "exit_grace_s": 0.1,
+                "publish": {
+                    "enabled": True,
+                    "snapshot_interval_s": 60.0,
+                },
+            }
+        },
+        comm_manager=fake_comm,
+    )
+
+    assert pipeline._zone_visit_publisher is not None
+
+    # Simulate observation through aggregator
+    t0 = 1000000000.0
+    pipeline._zone_events_aggregator.process_observation(
+        camera_id="cam_pipe_01",
+        roi_id="roi_test",
+        track_id=42,
+        timestamp_s=t0,
+        inside=True,
+    )
+    # Simulate exit (first outside starts grace, second after 0.5s expires 0.1s grace)
+    pipeline._zone_events_aggregator.process_observation(
+        camera_id="cam_pipe_01",
+        roi_id="roi_test",
+        track_id=42,
+        timestamp_s=t0 + 1.0,
+        inside=False,
+    )
+    pipeline._zone_events_aggregator.process_observation(
+        camera_id="cam_pipe_01",
+        roi_id="roi_test",
+        track_id=42,
+        timestamp_s=t0 + 1.5,
+        inside=False,
+    )
+
+    pipeline._zone_visit_publisher.outbox.flush(timeout=1.0)
+    pipeline.stop()
+
+    events_sent = [c["payload_dict"].get("event") for c in fake_comm.calls]
+    assert "open" in events_sent
+    assert "close" in events_sent
+
+
+def test_1c_rabbitmq_publisher_accepts_publish_interval_seconds_from_config():
+    """Verify RabbitMQPublisher accepts publish_interval_seconds explicitly (pre-fix TypeError)."""
+    pub = RabbitMQPublisher(
+        name="rabbitmq",
+        enabled=True,
+        host="localhost",
+        port=5672,
+        vhost="cctv_vhost",
+        publish_interval_seconds=5.0,
+        ignore_change_detection=True,
+    )
+    assert pub.publish_interval_seconds == 5.0
+    assert pub.ignore_change_detection is True
+
+    pub.on_initialize({
+        "publish_interval_seconds": 12.5,
+        "ignore_change_detection": False,
+    })
+    assert pub.publish_interval_seconds == 12.5
+    assert pub.ignore_change_detection is False
+
+
+# ============================================================================
+# 2. Aggregator Choke Point Tests: 8 Paths -> on_event
+# ============================================================================
+
+def test_2_path1_open_persistence():
+    """Path 1: Candidate meets min_persistence_s -> ENTER event with open_reason='persistence'."""
+    events: List[ZoneAggregatorEvent] = []
+    agg = ZoneEventAggregator(
+        config=ZoneEventsConfig(enabled=True, min_persistence_s=1.0),
+        on_event=events.append,
+    )
+    # First frame inside: candidate created, not yet confirmed
+    agg.process_observation("cam1", "roi1", 1, timestamp_s=1000.0, inside=True)
+    assert len(events) == 0
+
+    # Second frame inside after 1.0s: confirmed -> ENTER
+    agg.process_observation("cam1", "roi1", 1, timestamp_s=1001.0, inside=True)
+    assert len(events) == 1
+    assert events[0].action == ZoneEventAction.ENTER
+    assert events[0].visit.open_reason == "persistence"
+    assert events[0].visit.carried_over is False
+
+
+def test_2_path2_open_far_enter():
+    """Path 2: Candidate meets far_enter threshold -> ENTER event with open_reason='distance'."""
+    events: List[ZoneAggregatorEvent] = []
+    cfg = ZoneEventsConfig(enabled=True, min_persistence_s=5.0, far_enter=20.0)
+    agg = ZoneEventAggregator(config=cfg, on_event=events.append)
+    poly = np.array([[0, 0], [100, 0], [100, 100], [0, 100]], dtype=np.float32)
+
+    # Point at (50, 50): distance to nearest edge (x=0, x=100, y=0, y=100) is +50px >= 20px
+    agg.process_observation(
+        "cam1", "roi1", 1, timestamp_s=1000.0, inside=True,
+        ground_point=(50.0, 50.0), polygon=poly
+    )
+    assert len(events) == 1
+    assert events[0].action == ZoneEventAction.ENTER
+    assert events[0].visit.open_reason == "distance"
+
+
+def test_2_path3_open_carried_over():
+    """Path 3: Day rollover opens new visit segment with open_reason='carried_over'."""
+    events: List[ZoneAggregatorEvent] = []
+    # Local midnight in Asia/Jakarta (UTC+7) at 2026-11-04 00:00:00 is 2026-11-03 17:00:00 UTC
+    t_before = datetime(2026, 11, 3, 16, 59, 50, tzinfo=timezone.utc).timestamp()
+    t_after = datetime(2026, 11, 3, 17, 0, 10, tzinfo=timezone.utc).timestamp()
+
+    cfg = ZoneEventsConfig(enabled=True, min_persistence_s=0.0, timezone="Asia/Jakarta")
+    agg = ZoneEventAggregator(config=cfg, on_event=events.append)
+
+    agg.process_observation("cam1", "roi1", 1, timestamp_s=t_before, inside=True)
+    assert len(events) == 1  # initial open
+
+    # Frame after midnight triggers day rollover
+    agg.process_observation("cam1", "roi1", 1, timestamp_s=t_after, inside=True)
+    # events: [initial_open, rollover_close, rollover_reopen]
+    assert len(events) == 3
+    reopen_evt = events[2]
+    assert reopen_evt.action == ZoneEventAction.ENTER
+    assert reopen_evt.visit.open_reason == "carried_over"
+    assert reopen_evt.visit.carried_over is True
+
+
+def test_2_path4_close_grace_expired_outside():
+    """Path 4: Confirmed visit steps outside and exit_grace_s expires -> EXIT grace_expired."""
+    events: List[ZoneAggregatorEvent] = []
+    cfg = ZoneEventsConfig(enabled=True, min_persistence_s=0.0, exit_grace_s=2.0)
+    agg = ZoneEventAggregator(config=cfg, on_event=events.append)
+
+    agg.process_observation("cam1", "roi1", 1, timestamp_s=1000.0, inside=True)
+    agg.process_observation("cam1", "roi1", 1, timestamp_s=1001.0, inside=False)
+    assert len(events) == 1  # still inside grace
+
+    # Exceed grace: 1001.0 + 2.0 = 1003.0
+    agg.process_observation("cam1", "roi1", 1, timestamp_s=1003.5, inside=False)
+    assert len(events) == 2
+    assert events[1].action == ZoneEventAction.EXIT
+    assert events[1].visit.close_reason == "grace_expired"
+
+
+def test_2_path5_close_distance_exit():
+    """Path 5: Confirmed visit steps far outside (<= -far_exit) -> EXIT distance_exit immediately."""
+    events: List[ZoneAggregatorEvent] = []
+    cfg = ZoneEventsConfig(enabled=True, min_persistence_s=0.0, exit_grace_s=10.0, far_exit=15.0)
+    agg = ZoneEventAggregator(config=cfg, on_event=events.append)
+    poly = np.array([[0, 0], [100, 0], [100, 100], [0, 100]], dtype=np.float32)
+
+    agg.process_observation("cam1", "roi1", 1, timestamp_s=1000.0, inside=True, ground_point=(50.0, 50.0), polygon=poly)
+    assert len(events) == 1
+
+    # Outside by 25px (x=125, y=50 -> dist = -25px <= -15px)
+    agg.process_observation("cam1", "roi1", 1, timestamp_s=1001.0, inside=False, ground_point=(125.0, 50.0), polygon=poly)
+    assert len(events) == 2
+    assert events[1].action == ZoneEventAction.EXIT
+    assert events[1].visit.close_reason == "distance_exit"
+
+
+def test_2_path6_close_day_rollover():
+    """Path 6: Day rollover closes open visit with close_reason='day_rollover'."""
+    events: List[ZoneAggregatorEvent] = []
+    t_before = datetime(2026, 11, 3, 16, 59, 50, tzinfo=timezone.utc).timestamp()
+    t_after = datetime(2026, 11, 3, 17, 0, 10, tzinfo=timezone.utc).timestamp()
+
+    cfg = ZoneEventsConfig(enabled=True, min_persistence_s=0.0, timezone="Asia/Jakarta")
+    agg = ZoneEventAggregator(config=cfg, on_event=events.append)
+
+    agg.process_observation("cam1", "roi1", 1, timestamp_s=t_before, inside=True)
+    agg.process_observation("cam1", "roi1", 1, timestamp_s=t_after, inside=True)
+
+    assert len(events) == 3
+    close_evt = events[1]
+    assert close_evt.action == ZoneEventAction.EXIT
+    assert close_evt.visit.close_reason == "day_rollover"
+
+
+def test_2_path7_close_shutdown():
+    """Path 7: close_all_open_visits at engine shutdown -> EXIT with reason='shutdown'."""
+    events: List[ZoneAggregatorEvent] = []
+    cfg = ZoneEventsConfig(enabled=True, min_persistence_s=0.0)
+    agg = ZoneEventAggregator(config=cfg, on_event=events.append)
+
+    agg.process_observation("cam1", "roi1", 1, timestamp_s=1000.0, inside=True)
+    agg.process_observation("cam1", "roi1", 2, timestamp_s=1000.0, inside=True)
+    assert len(events) == 2
+
+    closed = agg.close_all_open_visits(close_time_s=1010.0, reason="shutdown")
+    assert len(closed) == 2
+    assert len(events) == 4
+    for e in events[2:]:
+        assert e.action == ZoneEventAction.EXIT
+        assert e.visit.close_reason == "shutdown"
+
+
+def test_2_path8_close_track_lost():
+    """Path 8: Track vanishes from active track set -> EXIT with reason='grace_expired'."""
+    events: List[ZoneAggregatorEvent] = []
+    cfg = ZoneEventsConfig(enabled=True, min_persistence_s=0.0, exit_grace_s=2.0)
+    agg = ZoneEventAggregator(config=cfg, on_event=events.append)
+
+    agg.process_observation("cam1", "roi1", 1, timestamp_s=1000.0, inside=True)
+    assert len(events) == 1
+
+    # Track 1 is absent from active track IDs
+    agg.process_active_tracks("cam1", current_active_track_ids=set(), timestamp_s=1001.0)
+    assert len(events) == 1  # within grace
+
+    # Exceed grace: 1001.0 + 2.0 = 1003.0
+    agg.process_active_tracks("cam1", current_active_track_ids=set(), timestamp_s=1003.5)
+    assert len(events) == 2
+    assert events[1].action == ZoneEventAction.EXIT
+    assert events[1].visit.close_reason == "grace_expired"
+
+
+# ============================================================================
+# 3. Timestamp Consistency, counts_since_utc with ms, and Warning Renaming
+# ============================================================================
+
+def test_3a_visit_id_ms_and_t_in_utc_identical_rounded_ms():
+    """Verify visit_id t_in_ms and t_in_utc come from the exact same rounded integer ms."""
+    fake_comm = FakeCommManager()
+    pub = ZoneVisitPublisher(
+        engine_id="eng_01",
+        camera_id="cam_01",
+        comm_manager=fake_comm,
+        config=ZoneEventsPublishConfig(enabled=True),
+    )
+    pub.set_zone_area("roi_1", area_id="area_1")
+
+    # Sub-millisecond timestamp with potential float rounding divergence
+    ts = 1719053668.4989998
+    rec = VisitRecord(
+        camera_id="cam_01",
+        roi_id="roi_1",
+        track_id=5,
+        t_in=ts,
+        t_out=None,
+        dwell_s=0.0,
+        kind=VisitKind.ZONE,
+    )
+    evt = ZoneAggregatorEvent(action=ZoneEventAction.ENTER, visit=rec, timestamp_s=ts)
+    pub.on_event(evt)
+
+    pub.outbox.flush(timeout=1.0)
+    pub.close()
+
+    assert len(fake_comm.calls) == 1
+    msg = fake_comm.calls[0]["payload_dict"]
+    v_id = msg["visit_id"]
+    t_in_utc = msg["t_in_utc"]
+
+    # Extract ms from visit_id: engine:cam:zone:track:ms
+    expected_ms = int(round(ts * 1000))
+    assert v_id.endswith(f":{expected_ms}")
+
+    # Extract ms from ISO UTC string: ...T...:SS.mmmZ
+    m = re.search(r"\.(\d{3})Z$", t_in_utc)
+    assert m is not None
+    utc_ms = int(m.group(1))
+    assert utc_ms == (expected_ms % 1000)
+
+
+def test_3b_counts_since_utc_formatted_with_ms():
+    """Verify published snapshot formats counts_since_utc with .000Z ms precision."""
+    fake_comm = FakeCommManager()
+    pub = ZoneVisitPublisher(
+        engine_id="eng_01",
+        camera_id="cam_01",
+        comm_manager=fake_comm,
+        config=ZoneEventsPublishConfig(enabled=True, snapshot_interval_s=1.0),
+        get_open_visits_fn=lambda c, z, ts, eng: [],
+        get_counters_fn=lambda c, z: RoiCounters(entered=1, exited=0, carried_over=0, counts_since_utc="2024-06-21T17:00:00Z"),
+        get_counts_since_utc_fn=lambda c: "2024-06-21T17:00:00Z",
+    )
+    pub.set_zone_area("roi_1", area_id="area_1")
+    pub.on_frame(camera_id="cam_01", timestamp_s=1719053668.0, active_zone_ids=["roi_1"])
+    pub.outbox.flush(timeout=1.0)
+    pub.close()
+
+    snaps = [c["payload_dict"] for c in fake_comm.calls if c["payload_dict"].get("event") == "snapshot"]
+    assert len(snaps) == 1
+    since = snaps[0]["counters"]["counts_since_utc"]
+    assert since.endswith(".000Z")
+    assert re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.000Z$", since) is not None
+
+
+def test_3c_shutdown_warning_reports_abandoned_pending_not_dropped_zero(caplog):
+    """Verify shutdown flush timeout reports 'abandoned X pending messages' and queue overflow drops."""
+    fake_comm = FakeCommManager(default_result=False)  # transport down
+    pub = ZoneVisitPublisher(
+        engine_id="eng_01",
+        camera_id="cam_01",
+        comm_manager=fake_comm,
+        config=ZoneEventsPublishConfig(enabled=True),
+    )
+    pub.set_zone_area("roi_1", area_id="area_1")
+
+    rec = VisitRecord(
+        camera_id="cam_01",
+        roi_id="roi_1",
+        track_id=1,
+        t_in=1000000000.0,
+        t_out=None,
+        dwell_s=0.0,
+        kind=VisitKind.ZONE,
+    )
+    pub.on_event(ZoneAggregatorEvent(action=ZoneEventAction.ENTER, visit=rec, timestamp_s=1000000000.0))
+
+    with caplog.at_level(logging.WARNING):
+        pub.close(timeout=0.1)
+
+    log_text = caplog.text
+    assert "shutdown flush timed out" in log_text
+    assert "abandoned 1 pending messages" in log_text
+    assert "queue overflow drops: 0" in log_text

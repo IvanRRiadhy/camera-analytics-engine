@@ -187,22 +187,27 @@ class ZoneEventAggregator:
             return False
         return True
 
+    def _emit_event(self, event: ZoneAggregatorEvent) -> ZoneAggregatorEvent:
+        """Central choke point for dispatching any generated event to the on_event callback."""
+        if self._on_event is not None:
+            try:
+                self._on_event(event)
+            except Exception as exc:
+                self._callback_error_count += 1
+                now = time.monotonic()
+                if now - self._last_callback_err_log_ts > 30.0:
+                    self._last_callback_err_log_ts = now
+                    logger.error(
+                        "ZoneEventAggregator: exception in on_event callback (errors=%d): %s",
+                        self._callback_error_count,
+                        exc,
+                    )
+        return event
+
     def _dispatch_events(self, events: Sequence[ZoneAggregatorEvent]) -> None:
-        """Safely dispatch events to the on_event callback without affecting counting."""
-        if self._on_event is not None and events:
-            for evt in events:
-                try:
-                    self._on_event(evt)
-                except Exception as exc:
-                    self._callback_error_count += 1
-                    now = time.monotonic()
-                    if now - self._last_callback_err_log_ts > 30.0:
-                        self._last_callback_err_log_ts = now
-                        logger.error(
-                            "ZoneEventAggregator: exception in on_event callback (errors=%d): %s",
-                            self._callback_error_count,
-                            exc,
-                        )
+        """Backwards-compatible batch dispatch method routing through _emit_event."""
+        for evt in events:
+            self._emit_event(evt)
 
     def check_day_rollover(self, camera_id: str, timestamp_s: float) -> List[ZoneAggregatorEvent]:
         """Perform day rollover at local midnight using frame/video timestamp's local date."""
@@ -253,13 +258,14 @@ class ZoneEventAggregator:
             if len(self._ledger) > self.config.max_ledger_size:
                 self._ledger.pop(0)
 
-            emitted_events.append(
+            close_evt = self._emit_event(
                 ZoneAggregatorEvent(
                     action=ZoneEventAction.EXIT,
                     visit=closed_rec,
                     timestamp_s=midnight_ts,
                 )
             )
+            emitted_events.append(close_evt)
 
             # Reopen flagged carried_over=True
             state.first_seen_inside_s = midnight_ts
@@ -269,13 +275,14 @@ class ZoneEventAggregator:
             state.open_reason = "carried_over"
 
             reopened_rec = self._make_active_record(state, midnight_ts)
-            emitted_events.append(
+            enter_evt = self._emit_event(
                 ZoneAggregatorEvent(
                     action=ZoneEventAction.ENTER,
                     visit=reopened_rec,
                     timestamp_s=midnight_ts,
                 )
             )
+            emitted_events.append(enter_evt)
             open_visits_by_roi[roi] = open_visits_by_roi.get(roi, 0) + 1
 
         # 2. Reset counters per (camera_id, roi_id):
@@ -296,7 +303,6 @@ class ZoneEventAggregator:
         for roi in all_camera_rois:
             self._check_invariant(camera_id, roi)
 
-        self._dispatch_events(emitted_events)
         return emitted_events
 
     def get_counters(self, camera_id: str, roi_id: str) -> RoiCounters:
@@ -472,7 +478,6 @@ class ZoneEventAggregator:
                 emitted_events.extend(close_events)
             else:
                 self._active_states.pop(key, None)
-            self._dispatch_events(emitted_events)
             return emitted_events
 
         if effective_inside:
@@ -501,10 +506,12 @@ class ZoneEventAggregator:
                     self._check_invariant(camera_id, roi_id)
 
                     rec = self._make_active_record(state, timestamp_s)
-                    evt = ZoneAggregatorEvent(
-                        action=ZoneEventAction.ENTER,
-                        visit=rec,
-                        timestamp_s=timestamp_s,
+                    evt = self._emit_event(
+                        ZoneAggregatorEvent(
+                            action=ZoneEventAction.ENTER,
+                            visit=rec,
+                            timestamp_s=timestamp_s,
+                        )
                     )
                     emitted_events.append(evt)
                 elif self.config.min_persistence_s <= 0.0:
@@ -515,10 +522,12 @@ class ZoneEventAggregator:
                     self._check_invariant(camera_id, roi_id)
 
                     rec = self._make_active_record(state, timestamp_s)
-                    evt = ZoneAggregatorEvent(
-                        action=ZoneEventAction.ENTER,
-                        visit=rec,
-                        timestamp_s=timestamp_s,
+                    evt = self._emit_event(
+                        ZoneAggregatorEvent(
+                            action=ZoneEventAction.ENTER,
+                            visit=rec,
+                            timestamp_s=timestamp_s,
+                        )
                     )
                     emitted_events.append(evt)
             else:
@@ -552,10 +561,12 @@ class ZoneEventAggregator:
                         self._check_invariant(camera_id, roi_id)
 
                         rec = self._make_active_record(state, timestamp_s)
-                        evt = ZoneAggregatorEvent(
-                            action=ZoneEventAction.ENTER,
-                            visit=rec,
-                            timestamp_s=timestamp_s,
+                        evt = self._emit_event(
+                            ZoneAggregatorEvent(
+                                action=ZoneEventAction.ENTER,
+                                visit=rec,
+                                timestamp_s=timestamp_s,
+                            )
                         )
                         emitted_events.append(evt)
                     else:
@@ -568,10 +579,12 @@ class ZoneEventAggregator:
                             self._check_invariant(camera_id, roi_id)
 
                             rec = self._make_active_record(state, timestamp_s)
-                            evt = ZoneAggregatorEvent(
-                                action=ZoneEventAction.ENTER,
-                                visit=rec,
-                                timestamp_s=timestamp_s,
+                            evt = self._emit_event(
+                                ZoneAggregatorEvent(
+                                    action=ZoneEventAction.ENTER,
+                                    visit=rec,
+                                    timestamp_s=timestamp_s,
+                                )
                             )
                             emitted_events.append(evt)
 
@@ -581,10 +594,12 @@ class ZoneEventAggregator:
                     if total_dwell >= self.config.dwell_threshold_s:
                         state.dwell_threshold_fired = True
                         rec = self._make_active_record(state, timestamp_s)
-                        evt = ZoneAggregatorEvent(
-                            action=ZoneEventAction.DWELL_THRESHOLD,
-                            visit=rec,
-                            timestamp_s=timestamp_s,
+                        evt = self._emit_event(
+                            ZoneAggregatorEvent(
+                                action=ZoneEventAction.DWELL_THRESHOLD,
+                                visit=rec,
+                                timestamp_s=timestamp_s,
+                            )
                         )
                         emitted_events.append(evt)
         else:
@@ -616,7 +631,6 @@ class ZoneEventAggregator:
                         )
                         emitted_events.extend(close_events)
 
-        self._dispatch_events([e for e in emitted_events if e not in rollover_events])
         return emitted_events
 
     def process_active_tracks(
@@ -663,7 +677,6 @@ class ZoneEventAggregator:
                 )
                 emitted_events.extend(close_events)
 
-        self._dispatch_events([e for e in emitted_events if e not in rollover_events])
         return emitted_events
 
     def _make_active_record(self, state: _TrackVisitState, now_s: float) -> VisitRecord:
@@ -718,10 +731,12 @@ class ZoneEventAggregator:
             cnt.exited += 1
             self._check_invariant(state.camera_id, state.roi_id)
 
-        evt = ZoneAggregatorEvent(
-            action=ZoneEventAction.EXIT,
-            visit=closed_record,
-            timestamp_s=close_time_s,
+        evt = self._emit_event(
+            ZoneAggregatorEvent(
+                action=ZoneEventAction.EXIT,
+                visit=closed_record,
+                timestamp_s=close_time_s,
+            )
         )
         return [evt]
 
@@ -813,7 +828,6 @@ class ZoneEventAggregator:
         if reason == "shutdown":
             self.log_end_of_run_summary()
 
-        self._dispatch_events(emitted_events)
         return emitted_events
 
     def log_end_of_run_summary(self, camera_id: Optional[str] = None) -> None:
@@ -943,7 +957,7 @@ class ZoneEventAggregator:
                 t_in_ms = int(round(t_in_s * 1000))
                 dwell = max(0.0, current_ts - t_in_s)
                 v_id = f"{engine_id}:{camera_id}:{roi_id}:{state.track_id}:{t_in_ms}"
-                t_in_utc = format_utc_iso(t_in_s)
+                t_in_utc = format_utc_iso(t_in_ms / 1000.0)
                 visits.append({
                     "visit_id": v_id,
                     "t_in_utc": t_in_utc,

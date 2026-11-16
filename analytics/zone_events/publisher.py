@@ -28,8 +28,9 @@ REAL_UTC_EPOCH_CUTOFF = 946684800.0
 
 
 def format_utc_iso(ts_s: float) -> str:
-    """Format a POSIX epoch timestamp in seconds to ISO-8601 UTC string with ms."""
-    dt = datetime.fromtimestamp(ts_s, tz=timezone.utc)
+    """Format a POSIX epoch timestamp in seconds to ISO-8601 UTC string with ms, rounded to nearest ms."""
+    ts_ms = int(round(ts_s * 1000))
+    dt = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc)
     return dt.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
 
@@ -499,6 +500,10 @@ class ZoneVisitPublisher:
 
                 if should_publish:
                     area_id = self._zone_areas.get(zone_id)
+                    counts_since_str = counts_since_utc
+                    if counts_since_str and "." not in counts_since_str and counts_since_str.endswith("Z"):
+                        counts_since_str = counts_since_str[:-1] + ".000Z"
+
                     snapshot_msg = {
                         "type": "analytics.visit",
                         "schema": "1.4",
@@ -512,7 +517,7 @@ class ZoneVisitPublisher:
                             "entered": cnt.entered,
                             "exited": cnt.exited,
                             "carried_over": cnt.carried_over,
-                            "counts_since_utc": counts_since_utc,
+                            "counts_since_utc": counts_since_str,
                         },
                         "open_visits": open_visits,
                     }
@@ -535,7 +540,7 @@ class ZoneVisitPublisher:
 
         if not drained and total_pending > 0:
             logger.warning(
-                "ZoneVisitPublisher: shutdown flush timed out after %.1fs with %d pending messages %s; dropped total: %d (snapshots=%d, opens=%d, closes=%d)",
+                "ZoneVisitPublisher: shutdown flush timed out after %.1fs; abandoned %d pending messages %s; queue overflow drops: %d (snapshots=%d, opens=%d, closes=%d)",
                 timeout,
                 total_pending,
                 pending_by_type,
