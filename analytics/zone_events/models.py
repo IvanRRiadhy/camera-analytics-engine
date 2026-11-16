@@ -188,6 +188,9 @@ class SnapshotConfig:
         snapshot_keep_days: Age retention cutoff in days (default 7).
         snapshot_max_total_mb: Total disk quota for snapshots in MB (default 500).
         snapshot_queue_max: Bounded in-memory snapshot write queue capacity (default 50).
+        snapshot_modes: Dict mapping event_type to mode ('full', 'crop', 'both').
+        snapshot_crop_margin: Relative padding around bbox for crops (default 0.15).
+        snapshot_rate_limits: Dict with 'max_per_minute' and 'per_track_cooldown_s'.
     """
 
     save_snapshot: bool = False
@@ -199,6 +202,16 @@ class SnapshotConfig:
     snapshot_keep_days: int = 7
     snapshot_max_total_mb: int = 500
     snapshot_queue_max: int = 50
+    snapshot_modes: dict[str, str] = field(default_factory=lambda: {
+        "face_identified": "crop",
+        "vehicle_lpr": "both",
+        "default": "full",
+    })
+    snapshot_crop_margin: float = 0.15
+    snapshot_rate_limits: dict[str, Any] = field(default_factory=lambda: {
+        "max_per_minute": 60,
+        "per_track_cooldown_s": 10.0,
+    })
 
     @classmethod
     def from_dict(cls, data: Optional[dict]) -> SnapshotConfig:
@@ -213,6 +226,51 @@ class SnapshotConfig:
         else:
             snapshot_on = ("open", "close")
 
+        # Parse snapshot_modes safely
+        default_modes = {
+            "face_identified": "crop",
+            "vehicle_lpr": "both",
+            "default": "full",
+        }
+        raw_modes = data.get("snapshot_modes")
+        if isinstance(raw_modes, dict):
+            modes = dict(default_modes)
+            for k, v in raw_modes.items():
+                v_clean = str(v).lower().strip()
+                if v_clean in ("full", "crop", "both"):
+                    modes[str(k).lower().strip()] = v_clean
+                else:
+                    import logging
+                    logging.getLogger(__name__).warning(
+                        "Invalid snapshot_mode '%s' for '%s'; using default '%s'",
+                        v, k, modes.get("default", "full")
+                    )
+        else:
+            modes = default_modes
+
+        # Parse crop margin
+        crop_margin = float(data.get("snapshot_crop_margin", 0.15))
+        if crop_margin < 0.0 or crop_margin > 2.0:
+            import logging
+            logging.getLogger(__name__).warning(
+                "Invalid snapshot_crop_margin %f; reverting to default 0.15", crop_margin
+            )
+            crop_margin = 0.15
+
+        # Parse rate limits
+        default_limits = {
+            "max_per_minute": 60,
+            "per_track_cooldown_s": 10.0,
+        }
+        raw_limits = data.get("snapshot_rate_limits")
+        if isinstance(raw_limits, dict):
+            limits = {
+                "max_per_minute": int(raw_limits.get("max_per_minute", 60)),
+                "per_track_cooldown_s": float(raw_limits.get("per_track_cooldown_s", 10.0)),
+            }
+        else:
+            limits = default_limits
+
         return cls(
             save_snapshot=bool(data.get("save_snapshot", False)),
             snapshot_on=snapshot_on,
@@ -223,5 +281,8 @@ class SnapshotConfig:
             snapshot_keep_days=int(data.get("snapshot_keep_days", 7)),
             snapshot_max_total_mb=int(data.get("snapshot_max_total_mb", 500)),
             snapshot_queue_max=int(data.get("snapshot_queue_max", 50)),
+            snapshot_modes=modes,
+            snapshot_crop_margin=crop_margin,
+            snapshot_rate_limits=limits,
         )
 

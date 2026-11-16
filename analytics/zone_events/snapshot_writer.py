@@ -18,7 +18,15 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
-from zoneinfo import ZoneInfo
+try:
+    from zoneinfo import ZoneInfo
+except ImportError:
+    ZoneInfo = None  # type: ignore
+
+try:
+    from dateutil import tz as dateutil_tz
+except ImportError:
+    dateutil_tz = None
 
 from camera_analytics.analytics.zone_events.models import SnapshotConfig
 
@@ -42,9 +50,18 @@ def sanitize_visit_id(visit_id: str) -> str:
 
 def resolve_date_str(timestamp_s: float, tz_name: str) -> str:
     """Resolve YYYY-MM-DD string for a timestamp in the specified timezone."""
-    try:
-        tz = ZoneInfo(tz_name)
-    except Exception:
+    tz = None
+    if ZoneInfo is not None:
+        try:
+            tz = ZoneInfo(tz_name)
+        except Exception:
+            tz = None
+    if tz is None and dateutil_tz is not None:
+        try:
+            tz = dateutil_tz.gettz(tz_name)
+        except Exception:
+            tz = None
+    if tz is None:
         tz = timezone.utc
     dt = datetime.fromtimestamp(timestamp_s, tz=tz)
     return dt.strftime("%Y-%m-%d")
@@ -206,20 +223,18 @@ class SnapshotWriter:
         )
         self._worker_thread.start()
 
-    def enqueue(
+    def enqueue_task(
         self,
         frame: np.ndarray,
         bbox: Optional[Tuple[float, float, float, float]],
         polygon: Optional[List[Tuple[float, float]]],
         target_path: Path,
+        draw_overlay: bool = True,
         is_fallback: bool = False,
         visit_id: str = "",
         event_type: str = "",
     ) -> bool:
-        """Enqueue a snapshot task from the inference thread (non-blocking).
-
-        Returns True if enqueued, False if dropped due to queue full or not running.
-        """
+        """Enqueue a snapshot task from the inference thread (non-blocking)."""
         if not self._running:
             return False
 
@@ -229,7 +244,7 @@ class SnapshotWriter:
             polygon=polygon,
             target_path=target_path,
             jpeg_quality=self.config.snapshot_jpeg_quality,
-            draw_overlay=self.config.snapshot_draw_overlay,
+            draw_overlay=draw_overlay,
             is_fallback=is_fallback,
             visit_id=visit_id,
             event_type=event_type,
@@ -245,12 +260,34 @@ class SnapshotWriter:
             with self._counter_lock:
                 self.dropped_queue_full += 1
             logger.warning(
-                "SnapshotWriter: queue full (%d items); dropped snapshot for visit %s (%s)",
+                "SnapshotWriter: queue full (%d items); dropped snapshot for %s (%s)",
                 self.config.snapshot_queue_max,
-                visit_id,
+                visit_id or target_path.name,
                 event_type,
             )
             return False
+
+    def enqueue(
+        self,
+        frame: np.ndarray,
+        bbox: Optional[Tuple[float, float, float, float]],
+        polygon: Optional[List[Tuple[float, float]]],
+        target_path: Path,
+        is_fallback: bool = False,
+        visit_id: str = "",
+        event_type: str = "",
+    ) -> bool:
+        """Enqueue a snapshot task with default draw_overlay from config."""
+        return self.enqueue_task(
+            frame=frame,
+            bbox=bbox,
+            polygon=polygon,
+            target_path=target_path,
+            draw_overlay=self.config.snapshot_draw_overlay,
+            is_fallback=is_fallback,
+            visit_id=visit_id,
+            event_type=event_type,
+        )
 
     def stop(self, timeout: float = 3.0) -> None:
         """Gracefully drain and stop background worker."""

@@ -27,6 +27,11 @@ from camera_analytics.analytics.zone_events.snapshot_writer import (
     sanitize_visit_id,
     compute_snapshot_path,
 )
+from camera_analytics.analytics.zone_events.snapshot_hook import (
+    EventSnapshotHook,
+    TokenBucketRateLimiter,
+    TrackCooldownTracker,
+)
 
 __all__ = [
     "RoiCounters",
@@ -45,5 +50,8 @@ __all__ = [
     "VisitFrameStore",
     "sanitize_visit_id",
     "compute_snapshot_path",
+    "EventSnapshotHook",
+    "TokenBucketRateLimiter",
+    "TrackCooldownTracker",
 ]
 

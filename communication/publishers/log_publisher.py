@@ -67,6 +67,9 @@ class LogPublisher(EventPublisher):
         snapshot_keep_days: int = 7,
         snapshot_max_total_mb: int = 500,
         snapshot_queue_max: int = 50,
+        snapshot_modes: Optional[Dict[str, str]] = None,
+        snapshot_crop_margin: float = 0.15,
+        snapshot_rate_limits: Optional[Dict[str, Any]] = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(name=name, enabled=enabled, **kwargs)
@@ -95,6 +98,16 @@ class LogPublisher(EventPublisher):
         self.snapshot_keep_days = int(snapshot_keep_days)
         self.snapshot_max_total_mb = int(snapshot_max_total_mb)
         self.snapshot_queue_max = int(snapshot_queue_max)
+        self.snapshot_modes = dict(snapshot_modes) if isinstance(snapshot_modes, dict) else {
+            "face_identified": "crop",
+            "vehicle_lpr": "both",
+            "default": "full",
+        }
+        self.snapshot_crop_margin = float(snapshot_crop_margin)
+        self.snapshot_rate_limits = dict(snapshot_rate_limits) if isinstance(snapshot_rate_limits, dict) else {
+            "max_per_minute": 60,
+            "per_track_cooldown_s": 10.0,
+        }
 
         self._human_path = self._log_dir / self._human_filename
         self._ndjson_path = self._log_dir / self._ndjson_filename
@@ -162,6 +175,12 @@ class LogPublisher(EventPublisher):
             self.snapshot_max_total_mb = int(config["snapshot_max_total_mb"])
         if "snapshot_queue_max" in config:
             self.snapshot_queue_max = int(config["snapshot_queue_max"])
+        if "snapshot_modes" in config and isinstance(config["snapshot_modes"], dict):
+            self.snapshot_modes = dict(config["snapshot_modes"])
+        if "snapshot_crop_margin" in config:
+            self.snapshot_crop_margin = float(config["snapshot_crop_margin"])
+        if "snapshot_rate_limits" in config and isinstance(config["snapshot_rate_limits"], dict):
+            self.snapshot_rate_limits = dict(config["snapshot_rate_limits"])
 
     def on_start(self) -> None:
         """Create log directory and open persistent file streams."""
@@ -401,6 +420,34 @@ class LogPublisher(EventPublisher):
                 ])
             if snap_ref:
                 lines.append(f"Snapshot : {snap_ref}")
+            lines.append("---------------------------------------------------------")
+            return "\n".join(lines)
+
+        # Check if this is an enveloped event or BaseRuntimeEvent dictionary
+        if "event_type" in s:
+            evt_type = s.get("event_type", "EVENT")
+            evt_id = s.get("event_id", s.get("message_id", "Unknown"))
+            cam_id = s.get("camera_id", "Unknown")
+            plugin_name = s.get("plugin_name", "")
+            ts = s.get("timestamp_utc", s.get("timestamp", datetime.now(timezone.utc).isoformat()))
+            if "T" in ts:
+                ts = ts.replace("T", " ").split(".")[0]
+            snap_path = s.get("snapshot_path")
+            attrs = s.get("attributes", {})
+            crop_path = attrs.get("snapshot_crop_path") if isinstance(attrs, dict) else None
+
+            lines = [
+                "---------------------------------------------------------",
+                f"EVENT {evt_type}: {evt_id}",
+                f"Camera   : {cam_id}",
+            ]
+            if plugin_name:
+                lines.append(f"Plugin   : {plugin_name}")
+            lines.append(f"Time     : {ts}")
+            if snap_path:
+                lines.append(f"Snapshot : {snap_path}")
+            if crop_path:
+                lines.append(f"Crop     : {crop_path}")
             lines.append("---------------------------------------------------------")
             return "\n".join(lines)
 

@@ -79,6 +79,7 @@ class InferencePipeline:
 
         # Optional ZoneEventAggregator and ZoneVisitPublisher (off by default)
         from camera_analytics.analytics.zone_events import (
+            EventSnapshotHook,
             SnapshotConfig,
             SnapshotWriter,
             VisitFrameStore,
@@ -96,6 +97,7 @@ class InferencePipeline:
         self._snapshot_writer: Optional[SnapshotWriter] = None
         self._visit_frame_store: Optional[VisitFrameStore] = None
         self._snapshot_base_dir: Path = Path(".")
+        self._event_snapshot_hook: Optional[EventSnapshotHook] = None
 
         if self._comm_manager is not None:
             pub_mgr = getattr(self._comm_manager, "publisher_manager", None)
@@ -115,6 +117,9 @@ class InferencePipeline:
                             snapshot_keep_days=getattr(p, "snapshot_keep_days", 7),
                             snapshot_max_total_mb=getattr(p, "snapshot_max_total_mb", 500),
                             snapshot_queue_max=getattr(p, "snapshot_queue_max", 50),
+                            snapshot_modes=getattr(p, "snapshot_modes", None),
+                            snapshot_crop_margin=getattr(p, "snapshot_crop_margin", 0.15),
+                            snapshot_rate_limits=getattr(p, "snapshot_rate_limits", None),
                         )
                         break
 
@@ -126,6 +131,11 @@ class InferencePipeline:
                 timezone_str=self._zone_events_config.timezone,
             )
             self._snapshot_writer.start()
+            self._event_snapshot_hook = EventSnapshotHook(
+                snapshot_writer=self._snapshot_writer,
+                config=self._snapshot_config,
+                timezone_str=self._zone_events_config.timezone,
+            )
 
         self._zone_visit_publisher: Optional[ZoneVisitPublisher] = None
         if self._zone_events_config.enabled and self._zone_events_config.publish.enabled:
@@ -465,6 +475,14 @@ class InferencePipeline:
 
         plugin_events = self._plugin_manager.process(context)
 
+        # Slice E2: Dispatch snapshots for plugin events via central hook on inference thread
+        if self._event_snapshot_hook is not None:
+            self._event_snapshot_hook.process_events(
+                events=plugin_events,
+                current_frame=frame.image,
+                now_ts=now_ts,
+            )
+
         # 3. Publish events to CommunicationManager if generated
         events_emitted = len(plugin_events)
         for evt in plugin_events:
@@ -524,12 +542,14 @@ class InferencePipeline:
         if self._snapshot_writer is not None:
             try:
                 self._snapshot_writer.stop(timeout=2.0)
+                hook_stats = self._event_snapshot_hook.stats if self._event_snapshot_hook else {}
                 logger.info(
-                    "SnapshotWriter metrics: written=%d dropped_queue_full=%d write_errors=%d fallback_frames=%d",
+                    "SnapshotWriter metrics: written=%d dropped_queue_full=%d write_errors=%d fallback_frames=%d | Hook stats: %s",
                     self._snapshot_writer.written_count,
                     self._snapshot_writer.dropped_queue_full,
                     self._snapshot_writer.write_error_count,
                     self._snapshot_writer.fallback_frame_count,
+                    hook_stats,
                 )
             except Exception as s_exc:
                 logger.warning("Error stopping snapshot writer: %s", s_exc)
