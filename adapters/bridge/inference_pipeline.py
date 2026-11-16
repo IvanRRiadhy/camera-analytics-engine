@@ -79,13 +79,53 @@ class InferencePipeline:
 
         # Optional ZoneEventAggregator and ZoneVisitPublisher (off by default)
         from camera_analytics.analytics.zone_events import (
+            SnapshotConfig,
+            SnapshotWriter,
+            VisitFrameStore,
             ZoneEventAggregator,
             ZoneEventsConfig,
             ZoneVisitPublisher,
+            compute_snapshot_path,
         )
 
         ze_cfg_dict = self._module_settings.get("zone_events", {})
         self._zone_events_config = ZoneEventsConfig.from_dict(ze_cfg_dict)
+
+        # Detect log publisher snapshot settings if any
+        self._snapshot_config: Optional[SnapshotConfig] = None
+        self._snapshot_writer: Optional[SnapshotWriter] = None
+        self._visit_frame_store: Optional[VisitFrameStore] = None
+        self._snapshot_base_dir: Path = Path(".")
+
+        if self._comm_manager is not None:
+            pub_mgr = getattr(self._comm_manager, "publisher_manager", None)
+            if pub_mgr is not None:
+                for p in getattr(pub_mgr, "_publishers", {}).values():
+                    if getattr(p, "save_snapshot", False):
+                        # Found active snapshot configuration on log publisher
+                        log_dir = getattr(p, "_log_dir", Path("logs"))
+                        self._snapshot_base_dir = log_dir.parent if log_dir.name else Path(".")
+                        self._snapshot_config = SnapshotConfig(
+                            save_snapshot=True,
+                            snapshot_on=getattr(p, "snapshot_on", ("open", "close")),
+                            snapshot_dir=getattr(p, "snapshot_dir", "snapshots_{date}"),
+                            snapshot_jpeg_quality=getattr(p, "snapshot_jpeg_quality", 80),
+                            snapshot_max_width=getattr(p, "snapshot_max_width", 1280),
+                            snapshot_draw_overlay=getattr(p, "snapshot_draw_overlay", True),
+                            snapshot_keep_days=getattr(p, "snapshot_keep_days", 7),
+                            snapshot_max_total_mb=getattr(p, "snapshot_max_total_mb", 500),
+                            snapshot_queue_max=getattr(p, "snapshot_queue_max", 50),
+                        )
+                        break
+
+        if self._snapshot_config and self._snapshot_config.save_snapshot:
+            self._visit_frame_store = VisitFrameStore(max_capacity=50)
+            self._snapshot_writer = SnapshotWriter(
+                config=self._snapshot_config,
+                base_dir=self._snapshot_base_dir,
+                timezone_str=self._zone_events_config.timezone,
+            )
+            self._snapshot_writer.start()
 
         self._zone_visit_publisher: Optional[ZoneVisitPublisher] = None
         if self._zone_events_config.enabled and self._zone_events_config.publish.enabled:
@@ -151,10 +191,32 @@ class InferencePipeline:
                     if self._zone_events_aggregator
                     else ""
                 ),
+                snapshot_config=self._snapshot_config,
+                snapshot_base_dir=self._snapshot_base_dir,
+                timezone_str=self._zone_events_config.timezone,
             )
-            on_evt_cb = self._zone_visit_publisher.on_event
+            pub_on_evt = self._zone_visit_publisher.on_event
         else:
-            on_evt_cb = None
+            pub_on_evt = None
+
+        # Build composite on_event callback if snapshot_writer is active
+        self._current_frame_for_snap: Optional[IngestedFrame] = None
+        self._current_tracks_for_snap: dict[int, Any] = {}
+        self._current_zones_for_snap: dict[str, Any] = {}
+
+        def _combined_on_event(evt: Any) -> None:
+            # 1. Forward to visit publisher if present
+            if pub_on_evt is not None:
+                pub_on_evt(evt)
+
+            # 2. Capture snapshot if writer is active
+            if self._snapshot_writer is not None and self._snapshot_config is not None:
+                try:
+                    self._handle_snapshot_event(evt)
+                except Exception as s_exc:
+                    logger.error("InferencePipeline: snapshot event error: %s", s_exc)
+
+        on_evt_cb = _combined_on_event if (pub_on_evt or self._snapshot_writer) else None
 
         self._zone_events_aggregator = (
             ZoneEventAggregator(self._zone_events_config, on_event=on_evt_cb)
@@ -305,6 +367,11 @@ class InferencePipeline:
             cam_id = self._camera.camera_id
             active_tids = {int(t["track_id"]) for t in context.tracks if isinstance(t, dict) and "track_id" in t}
 
+            self._current_frame_for_snap = frame
+            self._current_tracks_for_snap = {
+                int(t["track_id"]): t for t in context.tracks if isinstance(t, dict) and "track_id" in t
+            }
+
             # Feed spatial observations
             active_zone_ids: list[str] = []
             sp_snap = getattr(context, "spatial_snapshot", None)
@@ -316,9 +383,11 @@ class InferencePipeline:
                         if isinstance(t_bbox, (list, tuple)) and len(t_bbox) >= 4:
                             track_bbox_heights[int(t["track_id"])] = float(t_bbox[3] - t_bbox[1])
 
+                self._current_zones_for_snap = {}
                 for zone_obj in getattr(sp_snap, "active_zones", []):
                     z_id = str(getattr(zone_obj, "id", None) or getattr(zone_obj, "zone_id", ""))
                     if z_id:
+                        self._current_zones_for_snap[z_id] = zone_obj
                         active_zone_ids.append(z_id)
                         if self._zone_visit_publisher is not None:
                             area_id = getattr(zone_obj, "area_id", None)
@@ -337,6 +406,29 @@ class InferencePipeline:
                         z_id = zone_obj.id
                         is_inside = z_id in sp_state.active_zone_ids
                         poly = getattr(zone_obj, "polygon_pixels", None)
+
+                        # Cache inside-zone frame observation for snapshot capture
+                        if is_inside and self._visit_frame_store is not None and self._snapshot_config is not None:
+                            try:
+                                key = f"{cam_id}:{z_id}:{tid}"
+                                raw_bbox = None
+                                for trk in getattr(context, "tracks", []):
+                                    if int(trk.get("track_id", -1)) == int(tid):
+                                        raw_bbox = trk.get("bbox")
+                                        break
+                                res_img, sc_bbox, sc_poly = self._prepare_frame_for_snapshot(
+                                    img_bgr, raw_bbox, poly
+                                )
+                                self._visit_frame_store.store_frame(
+                                    key=key,
+                                    frame=res_img,
+                                    bbox=sc_bbox,
+                                    polygon=sc_poly,
+                                    timestamp_s=now_ts,
+                                )
+                            except Exception as st_exc:
+                                logger.debug("VisitFrameStore error: %s", st_exc)
+
                         self._zone_events_aggregator.process_observation(
                             camera_id=cam_id,
                             roi_id=z_id,
@@ -429,6 +521,19 @@ class InferencePipeline:
             except Exception as pub_exc:
                 logger.warning("Error stopping zone visit publisher in '%s': %s", self._camera.camera_id, pub_exc)
 
+        if self._snapshot_writer is not None:
+            try:
+                self._snapshot_writer.stop(timeout=2.0)
+                logger.info(
+                    "SnapshotWriter metrics: written=%d dropped_queue_full=%d write_errors=%d fallback_frames=%d",
+                    self._snapshot_writer.written_count,
+                    self._snapshot_writer.dropped_queue_full,
+                    self._snapshot_writer.write_error_count,
+                    self._snapshot_writer.fallback_frame_count,
+                )
+            except Exception as s_exc:
+                logger.warning("Error stopping snapshot writer: %s", s_exc)
+
         self._detector.release()
         active_trk_backend = getattr(self._tracker, "active_backend", "N/A")
         if hasattr(self._tracker, "log_end_of_run_summary"):
@@ -440,3 +545,137 @@ class InferencePipeline:
             self._camera.camera_id,
             active_trk_backend,
         )
+
+    def _prepare_frame_for_snapshot(
+        self,
+        img_bgr: Any,
+        bbox: Optional[Sequence[float]],
+        polygon: Optional[Sequence[Sequence[float]]],
+    ) -> Tuple[Any, Optional[Tuple[float, float, float, float]], Optional[List[Tuple[float, float]]]]:
+        """Scale down frame on inference thread if wider than snapshot_max_width and scale annotations."""
+        import cv2
+
+        if img_bgr is None:
+            return None, None, None
+
+        h, w = img_bgr.shape[:2]
+        max_w = self._snapshot_config.snapshot_max_width if self._snapshot_config else 1280
+        if w > max_w and max_w > 0:
+            scale = max_w / float(w)
+            new_w = max_w
+            new_h = int(round(h * scale))
+            resized_img = cv2.resize(img_bgr, (new_w, new_h), interpolation=cv2.INTER_AREA)
+        else:
+            scale = 1.0
+            resized_img = img_bgr
+
+        scaled_bbox = None
+        if bbox is not None and len(bbox) >= 4:
+            scaled_bbox = (
+                float(bbox[0]) * scale,
+                float(bbox[1]) * scale,
+                float(bbox[2]) * scale,
+                float(bbox[3]) * scale,
+            )
+
+        scaled_poly = None
+        if polygon is not None:
+            scaled_poly = []
+            for pt in polygon:
+                if hasattr(pt, "x") and hasattr(pt, "y"):
+                    scaled_poly.append((float(pt.x) * scale, float(pt.y) * scale))
+                elif isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                    scaled_poly.append((float(pt[0]) * scale, float(pt[1]) * scale))
+
+        return resized_img, scaled_bbox, scaled_poly
+
+    def _handle_snapshot_event(self, evt: Any) -> None:
+        """Handle open/close event and enqueue snapshot capture if configured."""
+        from camera_analytics.analytics.zone_events.models import ZoneEventAction
+        from camera_analytics.analytics.zone_events.snapshot_writer import compute_snapshot_path
+
+        if not self._snapshot_config or not self._snapshot_config.save_snapshot:
+            return
+        if not self._snapshot_writer:
+            return
+
+        action = getattr(evt, "action", None)
+        if action == ZoneEventAction.ENTER:
+            event_type = "open"
+        elif action == ZoneEventAction.EXIT:
+            event_type = "close"
+        else:
+            return
+
+        if event_type not in self._snapshot_config.snapshot_on:
+            return
+
+        visit = getattr(evt, "visit", None)
+        if visit is None:
+            return
+
+        cam_id = visit.camera_id
+        roi_id = visit.roi_id
+        track_id = int(visit.track_id)
+        key = f"{cam_id}:{roi_id}:{track_id}"
+
+        # Resolve visit_id matching publisher format
+        resolved_engine_id = (
+            self._zone_visit_publisher.engine_id
+            if self._zone_visit_publisher
+            else (self._engine_id or "engine_standalone_01")
+        )
+        t_in_s = float(visit.t_in)
+        t_in_ms = int(round(t_in_s * 1000))
+        visit_id = f"{resolved_engine_id}:{cam_id}:{roi_id}:{track_id}:{t_in_ms}"
+
+        event_ts = t_in_s if event_type == "open" else (float(visit.t_out) if visit.t_out is not None else float(evt.timestamp_s))
+        target_path = compute_snapshot_path(
+            visit_id=visit_id,
+            event_type=event_type,
+            timestamp_s=event_ts,
+            snapshot_dir_pattern=self._snapshot_config.snapshot_dir,
+            tz_name=self._zone_events_config.timezone,
+            base_dir=self._snapshot_base_dir,
+        )
+
+        obs = None
+        is_fallback = False
+
+        if event_type == "open":
+            # For open event: pop or get the current/latest frame observation
+            obs = self._visit_frame_store.get_frame(key) if self._visit_frame_store else None
+        elif event_type == "close":
+            # For close event: MUST use the last-inside frame stored before exit grace
+            obs = self._visit_frame_store.pop_frame(key) if self._visit_frame_store else None
+
+        if obs is None:
+            # Fallback to current frame if no inside frame was recorded
+            is_fallback = True
+            current_frame_obj = self._current_frame_for_snap
+            if current_frame_obj is not None:
+                img_bgr = current_frame_obj.image
+                trk = self._current_tracks_for_snap.get(track_id)
+                raw_bbox = trk.get("bbox") if trk else None
+                zone_obj = self._current_zones_for_snap.get(roi_id)
+                poly = getattr(zone_obj, "polygon_pixels", None) if zone_obj else None
+                res_img, sc_bbox, sc_poly = self._prepare_frame_for_snapshot(img_bgr, raw_bbox, poly)
+                self._snapshot_writer.enqueue(
+                    frame=res_img,
+                    bbox=sc_bbox,
+                    polygon=sc_poly,
+                    target_path=target_path,
+                    is_fallback=True,
+                    visit_id=visit_id,
+                    event_type=event_type,
+                )
+        else:
+            self._snapshot_writer.enqueue(
+                frame=obs.frame,
+                bbox=obs.bbox,
+                polygon=obs.polygon,
+                target_path=target_path,
+                is_fallback=False,
+                visit_id=visit_id,
+                event_type=event_type,
+            )

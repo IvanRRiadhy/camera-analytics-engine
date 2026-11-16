@@ -173,3 +173,55 @@ class ZoneEventsConfig:
             publish=ZoneEventsPublishConfig.from_dict(data.get("publish")),
         )
 
+
+@dataclass(frozen=True, slots=True)
+class SnapshotConfig:
+    """Configuration parameters for standalone visit snapshots via log publisher.
+
+    Attributes:
+        save_snapshot: Master enable flag (default False).
+        snapshot_on: Tuple of events on which snapshots are captured, e.g. ("open", "close").
+        snapshot_dir: Directory pattern, e.g. "snapshots_{date}".
+        snapshot_jpeg_quality: JPEG quality (1-100, default 80).
+        snapshot_max_width: Max image width in pixels for scaling (default 1280).
+        snapshot_draw_overlay: Whether to draw bbox and zone polygon overlay (default True).
+        snapshot_keep_days: Age retention cutoff in days (default 7).
+        snapshot_max_total_mb: Total disk quota for snapshots in MB (default 500).
+        snapshot_queue_max: Bounded in-memory snapshot write queue capacity (default 50).
+    """
+
+    save_snapshot: bool = False
+    snapshot_on: tuple[str, ...] = ("open", "close")
+    snapshot_dir: str = "snapshots_{date}"
+    snapshot_jpeg_quality: int = 80
+    snapshot_max_width: int = 1280
+    snapshot_draw_overlay: bool = True
+    snapshot_keep_days: int = 7
+    snapshot_max_total_mb: int = 500
+    snapshot_queue_max: int = 50
+
+    @classmethod
+    def from_dict(cls, data: Optional[dict]) -> SnapshotConfig:
+        if not data or not isinstance(data, dict):
+            return cls()
+
+        raw_on = data.get("snapshot_on", ["open", "close"])
+        if isinstance(raw_on, (list, tuple, set)):
+            snapshot_on = tuple(str(x).lower().strip() for x in raw_on)
+        elif isinstance(raw_on, str):
+            snapshot_on = tuple(x.strip().lower() for x in raw_on.split(",") if x.strip())
+        else:
+            snapshot_on = ("open", "close")
+
+        return cls(
+            save_snapshot=bool(data.get("save_snapshot", False)),
+            snapshot_on=snapshot_on,
+            snapshot_dir=str(data.get("snapshot_dir", "snapshots_{date}")),
+            snapshot_jpeg_quality=int(data.get("snapshot_jpeg_quality", 80)),
+            snapshot_max_width=int(data.get("snapshot_max_width", 1280)),
+            snapshot_draw_overlay=bool(data.get("snapshot_draw_overlay", True)),
+            snapshot_keep_days=int(data.get("snapshot_keep_days", 7)),
+            snapshot_max_total_mb=int(data.get("snapshot_max_total_mb", 500)),
+            snapshot_queue_max=int(data.get("snapshot_queue_max", 50)),
+        )
+

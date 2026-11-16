@@ -16,9 +16,13 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from camera_analytics.analytics.zone_events.models import (
     RoiCounters,
+    SnapshotConfig,
     ZoneAggregatorEvent,
     ZoneEventAction,
     ZoneEventsPublishConfig,
+)
+from camera_analytics.analytics.zone_events.snapshot_writer import (
+    compute_snapshot_path,
 )
 
 logger = logging.getLogger(__name__)
@@ -328,11 +332,17 @@ class ZoneVisitPublisher:
         get_open_visits_fn: Optional[Callable[[str, str, float, str], List[Dict[str, Any]]]] = None,
         get_counters_fn: Optional[Callable[[str, str], Optional[RoiCounters]]] = None,
         get_counts_since_utc_fn: Optional[Callable[[str], str]] = None,
+        snapshot_config: Optional[SnapshotConfig] = None,
+        snapshot_base_dir: Optional[Any] = None,
+        timezone_str: str = "Asia/Jakarta",
     ) -> None:
         self.engine_id = engine_id
         self.camera_id = camera_id
         self.comm_manager = comm_manager
         self.config = config or ZoneEventsPublishConfig()
+        self.snapshot_config = snapshot_config
+        self.snapshot_base_dir = snapshot_base_dir
+        self.timezone_str = timezone_str
 
         if self.engine_id == "engine_standalone_01":
             if not ZoneVisitPublisher._warned_default_engine_id:
@@ -361,13 +371,14 @@ class ZoneVisitPublisher:
         self._error_count = 0
         self._last_err_log_ts = 0.0
 
-        # Outbox
+        # Outbox: if save_snapshot is True, also_log is forced to True so messages reach LogPublisher
+        effective_also_log = bool(self.config.also_log or (self.snapshot_config and self.snapshot_config.save_snapshot))
         self.outbox = ZoneVisitOutbox(
             comm_manager=self.comm_manager,
             exchange=self.config.exchange,
             routing_key=self.config.routing_key,
             max_size=self.config.outbox_max,
-            also_log=self.config.also_log,
+            also_log=effective_also_log,
         )
         self.outbox.start()
 
@@ -425,6 +436,24 @@ class ZoneVisitPublisher:
                     "carried_over": bool(evt.visit.carried_over),
                     "person_id": None,
                 }
+                if self.snapshot_config and self.snapshot_config.save_snapshot:
+                    if "open" in self.snapshot_config.snapshot_on:
+                        from pathlib import Path
+                        base_d = Path(self.snapshot_base_dir) if self.snapshot_base_dir else Path(".")
+                        snap_p = compute_snapshot_path(
+                            visit_id=visit_id,
+                            event_type="open",
+                            timestamp_s=t_in_s,
+                            snapshot_dir_pattern=self.snapshot_config.snapshot_dir,
+                            tz_name=self.timezone_str,
+                            base_dir=base_d,
+                        )
+                        # Relative to base_d for uniform representation
+                        try:
+                            rel_p = snap_p.relative_to(base_d)
+                            msg["snapshot_ref"] = str(rel_p).replace("\\", "/")
+                        except ValueError:
+                            msg["snapshot_ref"] = str(snap_p).replace("\\", "/")
                 self.outbox.enqueue(kind="open", payload=msg)
 
             elif evt.action == ZoneEventAction.EXIT:
@@ -447,6 +476,23 @@ class ZoneVisitPublisher:
                     "dwell_s": round(float(evt.visit.dwell_s), 1),
                     "close_reason": str(evt.visit.close_reason or "grace_expired"),
                 }
+                if self.snapshot_config and self.snapshot_config.save_snapshot:
+                    if "close" in self.snapshot_config.snapshot_on:
+                        from pathlib import Path
+                        base_d = Path(self.snapshot_base_dir) if self.snapshot_base_dir else Path(".")
+                        snap_p = compute_snapshot_path(
+                            visit_id=visit_id,
+                            event_type="close",
+                            timestamp_s=t_out_s,
+                            snapshot_dir_pattern=self.snapshot_config.snapshot_dir,
+                            tz_name=self.timezone_str,
+                            base_dir=base_d,
+                        )
+                        try:
+                            rel_p = snap_p.relative_to(base_d)
+                            msg["snapshot_ref"] = str(rel_p).replace("\\", "/")
+                        except ValueError:
+                            msg["snapshot_ref"] = str(snap_p).replace("\\", "/")
                 self.outbox.enqueue(kind="close", payload=msg)
 
         except Exception as exc:

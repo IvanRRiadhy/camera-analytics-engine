@@ -58,6 +58,15 @@ class LogPublisher(EventPublisher):
         max_bytes: int = 10 * 1024 * 1024,  # 10 MB default rotation limit
         max_backup_files: int = 5,
         keep_last_days: int = 7,
+        save_snapshot: bool = False,
+        snapshot_on: tuple[str, ...] | list[str] = ("open", "close"),
+        snapshot_dir: str = "snapshots_{date}",
+        snapshot_jpeg_quality: int = 80,
+        snapshot_max_width: int = 1280,
+        snapshot_draw_overlay: bool = True,
+        snapshot_keep_days: int = 7,
+        snapshot_max_total_mb: int = 500,
+        snapshot_queue_max: int = 50,
         **kwargs: Any,
     ) -> None:
         super().__init__(name=name, enabled=enabled, **kwargs)
@@ -67,6 +76,25 @@ class LogPublisher(EventPublisher):
         self._max_bytes = max_bytes
         self._max_backup_files = max_backup_files
         self._keep_last_days = keep_last_days
+
+        # Snapshot configuration
+        raw_on = snapshot_on
+        if isinstance(raw_on, (list, tuple, set)):
+            parsed_on = tuple(str(x).lower().strip() for x in raw_on)
+        elif isinstance(raw_on, str):
+            parsed_on = tuple(x.strip().lower() for x in raw_on.split(",") if x.strip())
+        else:
+            parsed_on = ("open", "close")
+
+        self.save_snapshot = bool(save_snapshot)
+        self.snapshot_on = parsed_on
+        self.snapshot_dir = str(snapshot_dir)
+        self.snapshot_jpeg_quality = int(snapshot_jpeg_quality)
+        self.snapshot_max_width = int(snapshot_max_width)
+        self.snapshot_draw_overlay = bool(snapshot_draw_overlay)
+        self.snapshot_keep_days = int(snapshot_keep_days)
+        self.snapshot_max_total_mb = int(snapshot_max_total_mb)
+        self.snapshot_queue_max = int(snapshot_queue_max)
 
         self._human_path = self._log_dir / self._human_filename
         self._ndjson_path = self._log_dir / self._ndjson_filename
@@ -111,6 +139,29 @@ class LogPublisher(EventPublisher):
 
         if "healthcheck_routing_keys" in config and isinstance(config["healthcheck_routing_keys"], list):
             self._healthcheck_routing_keys = list(config["healthcheck_routing_keys"])
+
+        if "save_snapshot" in config:
+            self.save_snapshot = bool(config["save_snapshot"])
+        if "snapshot_on" in config:
+            raw_on = config["snapshot_on"]
+            if isinstance(raw_on, (list, tuple, set)):
+                self.snapshot_on = tuple(str(x).lower().strip() for x in raw_on)
+            elif isinstance(raw_on, str):
+                self.snapshot_on = tuple(x.strip().lower() for x in raw_on.split(",") if x.strip())
+        if "snapshot_dir" in config:
+            self.snapshot_dir = str(config["snapshot_dir"])
+        if "snapshot_jpeg_quality" in config:
+            self.snapshot_jpeg_quality = int(config["snapshot_jpeg_quality"])
+        if "snapshot_max_width" in config:
+            self.snapshot_max_width = int(config["snapshot_max_width"])
+        if "snapshot_draw_overlay" in config:
+            self.snapshot_draw_overlay = bool(config["snapshot_draw_overlay"])
+        if "snapshot_keep_days" in config:
+            self.snapshot_keep_days = int(config["snapshot_keep_days"])
+        if "snapshot_max_total_mb" in config:
+            self.snapshot_max_total_mb = int(config["snapshot_max_total_mb"])
+        if "snapshot_queue_max" in config:
+            self.snapshot_queue_max = int(config["snapshot_queue_max"])
 
     def on_start(self) -> None:
         """Create log directory and open persistent file streams."""
@@ -322,6 +373,37 @@ class LogPublisher(EventPublisher):
                     pass
 
     def _format_human_readable(self, s: Dict[str, Any]) -> str:
+        # Check if this is an analytics.visit message
+        if s.get("type") == "analytics.visit":
+            event_type = s.get("event", "visit")
+            visit_id = s.get("visit_id", "Unknown")
+            cam_id = s.get("camera_id", "Unknown")
+            zone_id = s.get("zone_id", "Unknown")
+            area_id = s.get("area_id") or "None"
+            t_in = s.get("t_in_utc", "")
+            t_out = s.get("t_out_utc", "")
+            dwell_s = s.get("dwell_s")
+            open_reason = s.get("open_reason", "")
+            close_reason = s.get("close_reason", "")
+            snap_ref = s.get("snapshot_ref")
+
+            lines = [
+                "---------------------------------------------------------",
+                f"VISIT {event_type.upper()}: {visit_id}",
+                f"Camera   : {cam_id}",
+                f"Zone     : {zone_id} (Area: {area_id})",
+                f"Entry    : {t_in} ({open_reason})",
+            ]
+            if event_type == "close":
+                lines.extend([
+                    f"Exit     : {t_out} ({close_reason})",
+                    f"Dwell    : {dwell_s} s",
+                ])
+            if snap_ref:
+                lines.append(f"Snapshot : {snap_ref}")
+            lines.append("---------------------------------------------------------")
+            return "\n".join(lines)
+
         cam_id = s.get("cameraId", "Unknown")
         pipe_id = s.get("pipelineId", "Unknown")
         ts = s.get("timestamp", datetime.now(timezone.utc).isoformat())

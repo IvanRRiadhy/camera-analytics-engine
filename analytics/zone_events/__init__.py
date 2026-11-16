@@ -12,12 +12,20 @@ from camera_analytics.analytics.zone_events.models import (
     ZoneEventAction,
     ZoneEventsConfig,
     ZoneEventsPublishConfig,
+    SnapshotConfig,
 )
 from camera_analytics.analytics.zone_events.aggregator import ZoneEventAggregator
 from camera_analytics.analytics.zone_events.publisher import (
     ZoneVisitOutbox,
     ZoneVisitPublisher,
     format_utc_iso,
+)
+
+from camera_analytics.analytics.zone_events.snapshot_writer import (
+    SnapshotWriter,
+    VisitFrameStore,
+    sanitize_visit_id,
+    compute_snapshot_path,
 )
 
 __all__ = [
@@ -28,9 +36,14 @@ __all__ = [
     "ZoneEventAction",
     "ZoneEventsConfig",
     "ZoneEventsPublishConfig",
+    "SnapshotConfig",
     "ZoneEventAggregator",
     "ZoneVisitOutbox",
     "ZoneVisitPublisher",
     "format_utc_iso",
+    "SnapshotWriter",
+    "VisitFrameStore",
+    "sanitize_visit_id",
+    "compute_snapshot_path",
 ]
 
