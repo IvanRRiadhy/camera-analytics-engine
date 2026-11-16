@@ -766,3 +766,128 @@ def test_engine_id_resolution_visit_id_prefix_equals_resolved_engine_id():
     visit_id = call_payload["visit_id"]
     assert visit_id.startswith(f"{expected_engine_id}:cam_visit_prefix_01:zone_north:42:")
 
+
+def test_enterprise_bootstrap_wiring_engine_id_priority(caplog):
+    """InferencePipeline wired via real enterprise bootstrap snapshot uses backend registration instance_id."""
+    from camera_analytics.adapters.bridge.inference_pipeline import InferencePipeline
+    from camera_analytics.bootstrap.models import (
+        ConfigurationSnapshot,
+        EngineConfig,
+        EngineRuntimeConfig,
+        PipelineConfiguration,
+        PublishersConfig,
+    )
+    from camera_analytics.bootstrap.engine_bootstrap import EngineBootstrap
+    from camera_analytics.bootstrap.providers.base import ConfigurationProvider
+    from camera_analytics.config.schema import AppConfig
+    from camera_analytics.models.camera import Camera
+
+    backend_instance_id = "backend_reg_uuid_98765"
+    engine_cfg = EngineConfig(
+        engine_id=backend_instance_id,
+        node_id="node_123",
+        hostname="edge_box",
+        mode="enterprise",
+        application_id="11111111-2222-3333-4444-555555555555",
+    )
+    mock_app = MagicMock()
+    mock_app.camera.camera_id = "cam_ent_test"
+    mock_app.camera.name = "Entrance"
+    mock_app.source.uri = "rtsp://dummy"
+    mock_app.camera.resolution = (1920, 1080)
+    mock_app.camera.fps = 25.0
+    mock_app.camera.raw_zones_payload = ()
+    mock_app.camera.zones = ()
+    mock_app.analytics.module_settings = {}
+    mock_app.analytics.enabled_modules = []
+
+    pipe_cfg = PipelineConfiguration(
+        pipeline_id="pipe_test_01",
+        camera_id="cam_ent_test",
+        app=mock_app,
+    )
+    snapshot = ConfigurationSnapshot(
+        engine=engine_cfg,
+        pipelines=(pipe_cfg,),
+        publishers=PublishersConfig(publishers=()),
+        runtime=EngineRuntimeConfig(),
+    )
+
+    class FakeBackendProvider(ConfigurationProvider):
+        def load(self) -> ConfigurationSnapshot:
+            return snapshot
+
+    bootstrap = EngineBootstrap(provider=FakeBackendProvider())
+    b_res = bootstrap.bootstrap()
+    assert b_res.is_success
+    context = b_res.context
+    assert context.engine_id == backend_instance_id
+    assert context.environment == "enterprise"
+
+    comm_mgr = context.services.get("communication_manager")
+    assert comm_mgr._envelope_v1.mode == "enterprise"
+    assert comm_mgr._envelope_v1.instance_id == backend_instance_id
+
+    cam = Camera(camera_id="cam_ent_test", name="Entrance", source="rtsp://dummy")
+    mod_settings = {
+        "engine_id": "conflicting_module_setting_456",
+        "zone_events": {"enabled": True, "publish": {"enabled": True}},
+    }
+
+    with caplog.at_level(logging.WARNING):
+        pipeline = InferencePipeline(
+            camera=cam,
+            detector=MagicMock(),
+            tracker=MagicMock(),
+            comm_manager=comm_mgr,
+            module_settings=mod_settings,
+            engine_id=context.engine_id,
+        )
+
+    assert pipeline._zone_visit_publisher.engine_id == backend_instance_id
+    assert "Enterprise engine_id mismatch" in caplog.text
+    pipeline._zone_visit_publisher.close()
+
+
+def test_trk_fallback_without_engine_id_gives_default_and_warning(caplog):
+    """trk_fallback.json without engine.engine_id yields default 'engine_standalone_01' with one-time warning."""
+    import copy
+    import json
+    from pathlib import Path
+    from camera_analytics.adapters.bridge.inference_pipeline import InferencePipeline
+    from camera_analytics.bootstrap.providers.standalone_provider import StandaloneConfigurationProvider
+    from camera_analytics.models.camera import Camera
+
+    base_path = Path("configs/trk_fallback.json")
+    with open(base_path, "r", encoding="utf-8") as f:
+        raw_data = json.load(f)
+
+    # Remove engine.engine_id
+    cfg_data = copy.deepcopy(raw_data)
+    if "engine_id" in cfg_data.get("engine", {}):
+        del cfg_data["engine"]["engine_id"]
+
+    provider = StandaloneConfigurationProvider(config_file_path="configs/trk_fallback.json")
+    snapshot = provider.parse_dict(cfg_data)
+    # Default assigned by provider is engine_standalone_01
+    assert snapshot.engine.engine_id == "engine_standalone_01"
+
+    cam = Camera(camera_id="cam_fb_01", name="Fallback Cam", source="rtsp://dummy")
+    fake_cm = FakeCommManager()
+
+    ZoneVisitPublisher._warned_default_engine_id = False
+    with caplog.at_level(logging.WARNING):
+        pipeline = InferencePipeline(
+            camera=cam,
+            detector=MagicMock(),
+            tracker=MagicMock(),
+            comm_manager=fake_cm,
+            module_settings={"zone_events": {"enabled": True, "publish": {"enabled": True}}},
+            engine_id=snapshot.engine.engine_id,
+        )
+
+    assert pipeline._zone_visit_publisher.engine_id == "engine_standalone_01"
+    assert "default engine_id 'engine_standalone_01' is being used" in caplog.text
+    pipeline._zone_visit_publisher.close()
+
+

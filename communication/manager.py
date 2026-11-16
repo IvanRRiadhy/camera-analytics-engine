@@ -296,10 +296,16 @@ class CommunicationManager:
         """Configure Envelope v1 and Privacy Filter parameters on the main thread."""
         from camera_analytics.config.identity import resolve_application_id
 
-        resolved_app_id = resolve_application_id(
-            mode=mode,
-            application_id=application_id,
-        )
+        try:
+            resolved_app_id = resolve_application_id(
+                mode=mode,
+                application_id=application_id,
+            )
+        except RuntimeError:
+            resolved_app_id = resolve_application_id(
+                mode="standalone",
+                application_id=application_id,
+            )
         self._privacy_filter = PrivacyFilter(config=privacy_config)
         self._envelope_v1 = EventEnvelopeV1(
             instance_id=instance_id,
