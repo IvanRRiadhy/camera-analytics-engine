@@ -365,15 +365,16 @@ class InferencePipeline:
         if self._aggregator is not None:
             context.plugin_repository = self._aggregator.repository
 
+        now_ts = float(
+            frame.timestamp
+            if frame.timestamp is not None
+            else (context.timestamp_utc if isinstance(context.timestamp_utc, (int, float)) else time.time())
+        )
+
         # 2. Execute Dynamic Plugin Framework with SharedAnalyticsContext
         if self._zone_events_aggregator is not None:
             setattr(context, "zone_event_aggregator", self._zone_events_aggregator)
             setattr(context, "zone_events_enabled", True)
-            now_ts = float(
-                frame.timestamp
-                if frame.timestamp is not None
-                else (context.timestamp_utc if isinstance(context.timestamp_utc, (int, float)) else time.time())
-            )
             cam_id = self._camera.camera_id
             active_tids = {int(t["track_id"]) for t in context.tracks if isinstance(t, dict) and "track_id" in t}
 

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import logging
 from pathlib import Path
@@ -61,7 +61,17 @@ def resolve_date_str(timestamp_s: float, tz_name: str) -> str:
             tz = dateutil_tz.gettz(tz_name)
         except Exception:
             tz = None
-    if tz is None:
+    if tz is None and tz_name in ("Asia/Jakarta", "Asia/Bangkok", "WIB"):
+        logger.warning(
+            "resolve_date_str: Failed to load timezone '%s'; falling back to UTC+7 fixed offset",
+            tz_name,
+        )
+        tz = timezone(timedelta(hours=7))
+    elif tz is None:
+        logger.warning(
+            "resolve_date_str: Failed to load timezone '%s', falling back to UTC",
+            tz_name,
+        )
         tz = timezone.utc
     dt = datetime.fromtimestamp(timestamp_s, tz=tz)
     return dt.strftime("%Y-%m-%d")

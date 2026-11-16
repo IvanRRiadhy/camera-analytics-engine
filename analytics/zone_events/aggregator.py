@@ -81,17 +81,33 @@ class ZoneEventAggregator:
         self._events_buffer: List[ZoneAggregatorEvent] = []
         self._last_summary_log_ts: Dict[str, float] = {}
 
-        # Resolve timezone (fall back to UTC on missing tzdata with warning)
+        # Resolve timezone (fall back to dateutil / fixed offset on missing tzdata with warning)
+        resolved_tz = None
         try:
             import zoneinfo
-            self._tz = zoneinfo.ZoneInfo(self.config.timezone)
+            resolved_tz = zoneinfo.ZoneInfo(self.config.timezone)
         except Exception as exc:
+            try:
+                from dateutil import tz as dateutil_tz
+                resolved_tz = dateutil_tz.gettz(self.config.timezone)
+            except Exception:
+                resolved_tz = None
+
+        if resolved_tz is None and self.config.timezone in ("Asia/Jakarta", "Asia/Bangkok", "WIB"):
+            # UTC+7 safe fixed offset fallback for Indonesian Western Time
             logger.warning(
-                "ZoneEventAggregator: Failed to load timezone '%s' (%s), falling back to UTC",
+                "ZoneEventAggregator: Failed to load timezone '%s'; falling back to UTC+7 fixed offset",
                 self.config.timezone,
-                exc,
             )
-            self._tz = timezone.utc
+            resolved_tz = timezone(timedelta(hours=7))
+        elif resolved_tz is None:
+            logger.warning(
+                "ZoneEventAggregator: Failed to load timezone '%s', falling back to UTC",
+                self.config.timezone,
+            )
+            resolved_tz = timezone.utc
+
+        self._tz = resolved_tz
 
         # Per (camera_id, roi_id) monotonic counters
         self._counters: Dict[Tuple[str, str], RoiCounters] = {}

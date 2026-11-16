@@ -270,3 +270,138 @@ def test_invalid_config_fallback_to_defaults():
     assert cfg.snapshot_modes.get("face_identified") == "crop"  # preserved default
     assert cfg.snapshot_crop_margin == 0.15                     # safe default
     assert cfg.snapshot_rate_limits["max_per_minute"] == 60
+
+
+def test_missing_zoneinfo_simulation_fallback(tmp_path: Path):
+    """Simulate missing ZoneInfo/tzdata on Windows and verify UTC+7 fixed offset fallback."""
+    from unittest.mock import patch
+    import camera_analytics.analytics.zone_events.snapshot_writer as sw_mod
+    from camera_analytics.analytics.zone_events.snapshot_writer import resolve_date_str
+
+    ts2 = 1794848400.0  # 2026-11-16 17:00:00 UTC == 2026-11-17 00:00:00 Jakarta
+    with patch.object(sw_mod, "ZoneInfo", None), patch.object(sw_mod, "dateutil_tz", None):
+        date_str = resolve_date_str(ts2, tz_name="Asia/Jakarta")
+        assert date_str == "2026-11-17"
+
+
+def test_privacy_filter_preserves_snapshot_path_and_crop():
+    """Verify PrivacyFilter retains snapshot_path and snapshot_crop_path across all privacy modes."""
+    from camera_analytics.communication.privacy import PrivacyFilter, PrivacyConfig
+
+    for id_mode in ("full", "id_only", "hashed"):
+        for pl_mode in ("full", "masked", "hashed"):
+            pf = PrivacyFilter(PrivacyConfig(identity_mode=id_mode, plate_mode=pl_mode, hmac_salt="secret"))
+            evt = {
+                "event_type": "FACE_IDENTIFIED",
+                "person_id": "P001",
+                "full_name": "Alice Smith",
+                "snapshot_path": "snapshots_2026-11-17/face_1_full.jpg",
+                "attributes": {
+                    "full_name": "Alice Smith",
+                    "snapshot_crop_path": "snapshots_2026-11-17/face_1_crop.jpg",
+                },
+            }
+            scrubbed = pf.filter_event(evt)
+            assert scrubbed.get("snapshot_path") == "snapshots_2026-11-17/face_1_full.jpg"
+            assert scrubbed.get("attributes", {}).get("snapshot_crop_path") == "snapshots_2026-11-17/face_1_crop.jpg"
+
+
+def test_vehicle_lpr_legacy_snapshot_behavior_off_when_hook_off(tmp_path: Path):
+    """Verify Vehicle LPR legacy snapshots are NOT written when save_snapshots is False."""
+    from camera_analytics.plugins.vehicle_lpr.plugin import VehicleLPRPlugin
+    from camera_analytics.plugins.vehicle_lpr.config import VehicleLPRConfig
+
+    cfg = VehicleLPRConfig(save_snapshots=False, snapshot_dir=str(tmp_path / "legacy_snaps"))
+    plugin = VehicleLPRPlugin()
+    plugin.config = cfg
+
+    crop = np.zeros((50, 100, 3), dtype=np.uint8)
+    voting_res = MagicMock(status="GRAMMAR_VALID", winner_share=1.0, total_votes=5, best_reading={})
+    evt = plugin._build_lpr_event(
+        context=MagicMock(camera_id="cam1", pipeline_id="pipe1"),
+        plate_str="B1234ABC",
+        plate_conf=0.95,
+        tid=10,
+        voting_res=voting_res,
+        track_bbox=[10, 10, 100, 100],
+        frame_shape=(480, 640),
+        crop=crop,
+        track_conf=0.9,
+        now_ts=1700000000.0,
+    )
+    assert evt.snapshot_path is None
+    assert list(tmp_path.glob("legacy_snaps/*")) == []
+
+
+def test_slow_disk_never_blocks_hook(tmp_path: Path):
+    """Verify slow disk writing does not block the EventSnapshotHook thread."""
+    cfg = SnapshotConfig(save_snapshot=True, snapshot_on=("face_identified",))
+    writer = SnapshotWriter(config=cfg, base_dir=tmp_path)
+    writer.start()
+    hook = EventSnapshotHook(snapshot_writer=writer, config=cfg)
+
+    frame = np.zeros((480, 640, 3), dtype=np.uint8)
+    t0 = time.time()
+    events = [
+        BaseRuntimeEvent(
+            event_id=f"evt_{i}",
+            event_type="FACE_IDENTIFIED",
+            track_id=i,
+            bounding_box=[0.2, 0.2, 0.4, 0.4],
+        )
+        for i in range(10)
+    ]
+    hook.process_events(events, current_frame=frame, now_ts=time.time())
+    elapsed = time.time() - t0
+    # Non-blocking enqueue should be under 50ms
+    assert elapsed < 0.05
+    writer.stop(timeout=2.0)
+    assert writer.written_count == 10
+
+
+def test_async_face_worker_frame_used_instead_of_current_frame(tmp_path: Path):
+    """Verify that when async face worker attaches _snapshot_source['frame'], hook uses it."""
+    cfg = SnapshotConfig(save_snapshot=True, snapshot_on=("face_identified",), snapshot_modes={"face_identified": "full"})
+    writer = SnapshotWriter(config=cfg, base_dir=tmp_path)
+    writer.start()
+    hook = EventSnapshotHook(snapshot_writer=writer, config=cfg)
+
+    # Frame attached by async worker: filled with 200
+    worker_frame = np.ones((100, 100, 3), dtype=np.uint8) * 200
+    # Current pipeline frame (different): filled with 50
+    current_frame = np.ones((100, 100, 3), dtype=np.uint8) * 50
+
+    evt = BaseRuntimeEvent(event_id="async_worker_evt", event_type="FACE_IDENTIFIED", track_id=1)
+    setattr(evt, "_snapshot_source", {"frame": worker_frame})
+
+    hook.process_events([evt], current_frame=current_frame, now_ts=1700000000.0)
+    writer.stop(timeout=2.0)
+
+    snap_file = tmp_path / evt.snapshot_path
+    assert snap_file.exists()
+    saved_img = cv2.imread(str(snap_file))
+    # Must match worker frame (pixel values ~200), not current frame (50)
+    assert np.mean(saved_img) > 180
+
+
+def test_expiry_lpr_uses_stored_crop(tmp_path: Path):
+    """Verify that when LPR consensus finalizes on track expiry, stored crop observation is used."""
+    cfg = SnapshotConfig(save_snapshot=True, snapshot_on=("vehicle_lpr",), snapshot_modes={"vehicle_lpr": "crop"})
+    writer = SnapshotWriter(config=cfg, base_dir=tmp_path)
+    writer.start()
+    hook = EventSnapshotHook(snapshot_writer=writer, config=cfg)
+
+    stored_crop = np.ones((60, 120, 3), dtype=np.uint8) * 220
+    evt = BaseRuntimeEvent(event_id="expiry_lpr_evt", event_type="VEHICLE_LPR", track_id=99)
+    # Expiry emission attaches stored crop as _snapshot_source
+    setattr(evt, "_snapshot_source", {"crop": stored_crop})
+
+    hook.process_events([evt], current_frame=None, now_ts=1700000000.0)
+    writer.stop(timeout=2.0)
+
+    snap_file = tmp_path / evt.snapshot_path
+    assert snap_file.exists()
+    saved_crop = cv2.imread(str(snap_file))
+    assert saved_crop.shape == (60, 120, 3)
+    assert np.mean(saved_crop) > 200
+
