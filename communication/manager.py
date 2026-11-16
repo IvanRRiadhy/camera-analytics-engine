@@ -301,7 +301,12 @@ class CommunicationManager:
                 mode=mode,
                 application_id=application_id,
             )
-        except RuntimeError:
+        except RuntimeError as exc:
+            logger.warning(
+                "CommunicationManager: resolve_application_id failed in '%s' mode (%s); falling back to zero-UUID placeholder.",
+                mode,
+                exc,
+            )
             resolved_app_id = resolve_application_id(
                 mode="standalone",
                 application_id=application_id,

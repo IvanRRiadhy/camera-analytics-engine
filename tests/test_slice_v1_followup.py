@@ -891,3 +891,23 @@ def test_trk_fallback_without_engine_id_gives_default_and_warning(caplog):
     pipeline._zone_visit_publisher.close()
 
 
+def test_communication_manager_enterprise_missing_app_id_warning(caplog):
+    """configure_envelope_privacy in enterprise mode without application_id warns and uses placeholder."""
+    from camera_analytics.communication.manager import CommunicationManager
+    from camera_analytics.config.identity import ZERO_UUID_PLACEHOLDER
+
+    cm = CommunicationManager()
+    with caplog.at_level(logging.WARNING):
+        cm.configure_envelope_privacy(
+            instance_id="inst_warn_test",
+            application_id=None,
+            mode="enterprise",
+        )
+
+    assert cm._envelope_v1.mode == "enterprise"
+    assert cm._envelope_v1.application_id == ZERO_UUID_PLACEHOLDER
+    assert "resolve_application_id failed in 'enterprise' mode" in caplog.text
+    assert "falling back to zero-UUID placeholder" in caplog.text
+
+
+
