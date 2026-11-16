@@ -315,8 +315,20 @@ class EventSnapshotHook:
             # Enqueue snapshot write tasks
             queued_any = False
             if mode in ("full", "both") and frame_source is not None:
+                # Downscale full frame to snapshot_max_width if wider, preserving crop resolution
+                fh, fw = frame_source.shape[:2]
+                max_w = getattr(self._config, "snapshot_max_width", 1280)
+                if max_w > 0 and fw > max_w:
+                    scale = max_w / float(fw)
+                    target_h = int(round(fh * scale))
+                    full_frame_to_write = cv2.resize(
+                        frame_source, (max_w, target_h), interpolation=cv2.INTER_AREA
+                    )
+                else:
+                    full_frame_to_write = frame_source
+
                 ok = self._writer.enqueue_task(
-                    frame=frame_source,
+                    frame=full_frame_to_write,
                     bbox=None,  # No overlay box on generic full frames unless requested
                     polygon=None,
                     target_path=full_abs_path,

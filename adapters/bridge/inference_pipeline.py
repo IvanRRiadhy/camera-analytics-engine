@@ -303,13 +303,22 @@ class InferencePipeline:
 
         # Dynamic Plugin Loading via PluginManager & PluginLoader
         pipeline_id = f"pipeline_{self._camera.camera_id}"
+        snapshots_active = bool(self._snapshot_config and self._snapshot_config.save_snapshot)
+        mod_settings_copy = dict(self._module_settings) if isinstance(self._module_settings, dict) else {}
+        if snapshots_active:
+            mod_settings_copy["snapshots_enabled"] = True
+            if "face_matching" in mod_settings_copy and isinstance(mod_settings_copy["face_matching"], dict):
+                mod_settings_copy["face_matching"] = dict(mod_settings_copy["face_matching"])
+                mod_settings_copy["face_matching"]["save_snapshots"] = True
+
         plugin_context = PluginContext(
             pipeline_id=pipeline_id,
             camera_id=self._camera.camera_id,
             camera_name=self._camera.name,
             rtsp_url=self._camera.source,
-            config=self._module_settings,
+            config=mod_settings_copy,
         )
+        setattr(plugin_context, "snapshots_enabled", snapshots_active)
 
         for mod_code in self._enabled_modules:
             entry_point = f"camera_analytics.plugins.{mod_code}.plugin"

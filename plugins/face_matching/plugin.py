@@ -52,6 +52,7 @@ class FaceMatchingPlugin(BaseAnalyticsPlugin):
         self.tracker: FaceIoUTracker = FaceIoUTracker(max_lost_strides=10)
         self._consensus_buffers: Dict[int, ConsensusBuffer] = {}
         self._cooldown_manager: PersonCooldownManager = PersonCooldownManager()
+        self.snapshots_enabled: bool = bool(getattr(self.config, "save_snapshots", False))
 
         # Latency metric collections
         self._detect_latencies_ms: List[float] = []
@@ -108,6 +109,15 @@ class FaceMatchingPlugin(BaseAnalyticsPlugin):
                 raw_cfg = mod_settings
 
             self.config = FaceMatchConfig.from_dict(raw_cfg)
+
+            # Determine if snapshots are enabled (cost gate)
+            self.snapshots_enabled = bool(
+                self.config.save_snapshots
+                or raw_cfg.get("save_snapshots", False)
+                or mod_settings.get("save_snapshots", False)
+                or mod_settings.get("snapshots_enabled", False)
+                or getattr(context, "snapshots_enabled", False)
+            )
 
             # Acquire models through SharedFaceModelCache
             cache = SharedFaceModelCache.get_instance()
@@ -418,28 +428,14 @@ class FaceMatchingPlugin(BaseAnalyticsPlugin):
                                 "metadata": clean_meta,
                             },
                         )
-                        # Slice E2: attach _snapshot_source with frame copy and face_box
-                        # Bounded max 1280 width to preserve memory
-                        snap_frame = frame
-                        max_snap_w = 1280
-                        if w > max_snap_w:
-                            snap_h = int(round(h * (max_snap_w / w)))
-                            snap_frame = cv2.resize(frame, (max_snap_w, snap_h), interpolation=cv2.INTER_AREA)
-                            scale_factor = max_snap_w / w
-                            fb_scaled = [
-                                int(round(track.x1 * scale_factor)),
-                                int(round(track.y1 * scale_factor)),
-                                int(round(tw * scale_factor)),
-                                int(round(th * scale_factor)),
-                            ]
-                        else:
-                            snap_frame = frame.copy()
-                            fb_scaled = [int(track.x1), int(track.y1), int(tw), int(th)]
-
-                        setattr(event, "_snapshot_source", {
-                            "frame": snap_frame,
-                            "face_box": fb_scaled,
-                        })
+                        # Slice E2 & Item 3/4: attach _snapshot_source only when snapshots are enabled.
+                        # Preserve full-resolution frame and unscaled face_box so crops are extracted
+                        # at 1:1 original resolution; only full frame is downscaled by writer/hook.
+                        if self.snapshots_enabled:
+                            setattr(event, "_snapshot_source", {
+                                "frame": frame.copy(),
+                                "face_box": [int(track.x1), int(track.y1), int(tw), int(th)],
+                            })
 
                         setattr(event, "frame_number", frame_idx)
                         if hasattr(event, "metadata") and isinstance(event.metadata, dict):

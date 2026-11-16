@@ -405,3 +405,113 @@ def test_expiry_lpr_uses_stored_crop(tmp_path: Path):
     assert saved_crop.shape == (60, 120, 3)
     assert np.mean(saved_crop) > 200
 
+
+def test_full_resolution_crop_and_downscaled_full_frame_1080p(tmp_path: Path):
+    """Item 3: Face crop cut from 1920x1080 frame preserves exact box pixels, while full frame is downscaled to 1280."""
+    cfg = SnapshotConfig(
+        save_snapshot=True,
+        snapshot_on=("face_identified",),
+        snapshot_modes={"face_identified": "both"},
+        snapshot_crop_margin=0.0,
+        snapshot_max_width=1280,
+    )
+    writer = SnapshotWriter(config=cfg, base_dir=tmp_path)
+    writer.start()
+    hook = EventSnapshotHook(snapshot_writer=writer, config=cfg)
+
+    # 1080p frame (1920x1080)
+    frame_1080p = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    # Paint face box region with distinct color (e.g. blue=200)
+    fx, fy, fw, fh = 400, 300, 150, 200
+    frame_1080p[fy : fy + fh, fx : fx + fw] = (200, 100, 50)
+
+    evt = BaseRuntimeEvent(event_id="face_1080p_evt", event_type="FACE_IDENTIFIED", track_id=1)
+    setattr(evt, "_snapshot_source", {
+        "frame": frame_1080p,
+        "face_box": [fx, fy, fw, fh],
+    })
+
+    hook.process_events([evt], current_frame=frame_1080p, now_ts=1700000000.0)
+    writer.stop(timeout=2.0)
+
+    # Full frame snapshot must be downscaled to snapshot_max_width (1280)
+    full_path = tmp_path / evt.snapshot_path
+    assert full_path.exists()
+    full_img = cv2.imread(str(full_path))
+    assert full_img.shape[1] == 1280
+    assert full_img.shape[0] == 720
+
+    # Crop snapshot MUST retain original full-resolution dimensions (fh=200, fw=150)
+    crop_rel = evt.attributes.get("snapshot_crop_path")
+    assert crop_rel is not None
+    crop_path = tmp_path / crop_rel
+    assert crop_path.exists()
+    crop_img = cv2.imread(str(crop_path))
+    assert crop_img.shape == (200, 150, 3)
+    assert np.mean(crop_img) > 100
+
+
+def test_full_resolution_crop_and_downscaled_full_frame_4k(tmp_path: Path):
+    """Item 3: Face crop cut from 3840x2160 (4K) frame preserves exact box pixels, while full frame is downscaled to 1280."""
+    cfg = SnapshotConfig(
+        save_snapshot=True,
+        snapshot_on=("face_identified",),
+        snapshot_modes={"face_identified": "both"},
+        snapshot_crop_margin=0.0,
+        snapshot_max_width=1280,
+    )
+    writer = SnapshotWriter(config=cfg, base_dir=tmp_path)
+    writer.start()
+    hook = EventSnapshotHook(snapshot_writer=writer, config=cfg)
+
+    # 4K frame (3840x2160)
+    frame_4k = np.zeros((2160, 3840, 3), dtype=np.uint8)
+    fx, fy, fw, fh = 1200, 800, 300, 400
+    frame_4k[fy : fy + fh, fx : fx + fw] = (50, 150, 220)
+
+    evt = BaseRuntimeEvent(event_id="face_4k_evt", event_type="FACE_IDENTIFIED", track_id=2)
+    setattr(evt, "_snapshot_source", {
+        "frame": frame_4k,
+        "face_box": [fx, fy, fw, fh],
+    })
+
+    hook.process_events([evt], current_frame=frame_4k, now_ts=1700000000.0)
+    writer.stop(timeout=2.0)
+
+    # Full frame downscaled to max width 1280
+    full_path = tmp_path / evt.snapshot_path
+    assert full_path.exists()
+    full_img = cv2.imread(str(full_path))
+    assert full_img.shape[1] == 1280
+    assert full_img.shape[0] == 720
+
+    # Crop retains exact 4K pixel dimensions (fh=400, fw=300)
+    crop_rel = evt.attributes.get("snapshot_crop_path")
+    assert crop_rel is not None
+    crop_path = tmp_path / crop_rel
+    assert crop_path.exists()
+    crop_img = cv2.imread(str(crop_path))
+    assert crop_img.shape == (400, 300, 3)
+    assert np.mean(crop_img) > 100
+
+
+def test_full_resolution_crop_clamped_margin_4k():
+    """Item 3: Crop with margin near frame boundary is clamped properly at 4K resolution."""
+    cfg = SnapshotConfig(
+        save_snapshot=True,
+        snapshot_on=("face_identified",),
+        snapshot_modes={"face_identified": "crop"},
+        snapshot_crop_margin=0.15,
+    )
+    writer = MagicMock()
+    hook = EventSnapshotHook(snapshot_writer=writer, config=cfg)
+
+    frame_4k = np.zeros((2160, 3840, 3), dtype=np.uint8)
+    # Box near top-left origin (x=10, y=10, w=100, h=100)
+    crop = hook.extract_crop(frame_4k, bbox=None, face_box=[10, 10, 100, 100])
+    assert crop is not None
+    # pad_x = 15, cx1 = max(0, 10 - 15) = 0, cx2 = 10 + 100 + 15 = 125
+    # pad_y = 15, cy1 = max(0, 10 - 15) = 0, cy2 = 10 + 100 + 15 = 125
+    assert crop.shape == (125, 125, 3)
+
+
