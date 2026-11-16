@@ -306,7 +306,7 @@ Zones are defined per camera with polygonal vertices in pixel coordinates:
 - **Runtime Log**: `logs/<YYYY-MM-DD>/<engine_id>/runtime.log` (Rotated: max 10MB, 5 backups) (`main.py:147`).
 - **Telemetry NDJSON**: `logs/analytics.ndjson` (Rotated: max 10MB, 5 backups, 7 days retention) (`log_publisher.py:58-69`).
 - **Healthcheck NDJSON**: `logs/healthcheck.ndjson` (Optional, health telemetry only) (`log_publisher.py:79-88`).
-- **Standalone Visit Snapshots**: When `save_snapshot=true` on the log publisher, JPEG images are saved to `<snapshot_dir>/<sanitized_visit_id>_<open|close>.jpg` with dual age (`snapshot_keep_days`) and size (`snapshot_max_total_mb`) retention enforcement (`snapshot_writer.py:34-180`).
+- **Standalone Visit & Plugin Snapshots**: When `save_snapshot=true` on the log publisher, JPEG images are saved to `<snapshot_dir>/<sanitized_id>_<open|close|full|crop>.jpg` with dual age (`snapshot_keep_days`) and size (`snapshot_max_total_mb`) retention enforcement (`snapshot_writer.py:34-180`, `snapshot_hook.py:20-200`). Supports modes (`full`, `crop`, `both`), configurable crop margin (`snapshot_crop_margin`), and rate limiting (`snapshot_rate_limits`: token bucket + track cooldown).
 - **Debug Ledger CSV**: Configured via `debug_ledger_csv` (e.g. `experiment/trk_out/fallback.csv`). Disabled if empty.
 
 ### What is NOT Written to Disk
