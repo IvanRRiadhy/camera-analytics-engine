@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 from pathlib import Path
+from PyInstaller.utils.hooks import collect_dynamic_libs
 
 block_cipher = None
 
@@ -12,6 +13,15 @@ project_root = Path(os.getcwd()).resolve()
 with_lpr = os.environ.get("AIENGINE_WITH_LPR") == "1"
 with_fr = os.environ.get("AIENGINE_WITH_FR") == "1"
 anpr_root_env = os.environ.get("ANPR_ROOT")
+
+binaries = collect_dynamic_libs('torchvision')
+try:
+    import torchvision
+    tv_dir = Path(torchvision.__file__).parent
+    for pyd_file in tv_dir.glob('*.pyd'):
+        binaries.append((str(pyd_file), 'torchvision'))
+except Exception as e:
+    print(f"[ai_engine.spec] Warning: could not resolve torchvision pyd files: {e}")
 
 datas = [
     (str(project_root / 'configs' / 'standalone.json'), 'configs'),
@@ -27,6 +37,9 @@ hiddenimports = [
     'timm.models.layers',
     'safetensors',
     'safetensors.torch',
+    'paho',
+    'paho.mqtt',
+    'paho.mqtt.client',
     'camera_analytics.plugins.loitering_detection.plugin',
     'camera_analytics.plugins.people_counting.plugin',
     'camera_analytics.plugins.zone_occupancy.plugin',
@@ -125,7 +138,7 @@ if with_fr:
 a = Analysis(
     [str(project_root / 'camera_analytics' / 'main.py')],
     pathex=pathex,
-    binaries=[],
+    binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
     hookspath=[],

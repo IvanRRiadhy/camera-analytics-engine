@@ -202,10 +202,19 @@ class OverlayRenderer:
                     if hasattr(overlay_obj, "human_view_models") and overlay_obj.human_view_models:
                         for vm in overlay_obj.human_view_models:
                             if vm.track_id == box.track_id:
-                                lines = [
-                                    f"Track #{vm.track_id} | {vm.gender.capitalize()} ({vm.gender_confidence:.0%}) | {vm.ema_age:.1f}y",
-                                    f"Status: [{vm.lifecycle}] | FaceQ: {vm.face_quality_score:.2f}",
-                                ]
+                                if getattr(vm, "display_name", ""):
+                                    conf_str = f" [{int(vm.identity_confidence * 100)}%]" if vm.identity_confidence > 0 else ""
+                                    line1 = f"Track #{vm.track_id} | {vm.display_name}{conf_str}"
+                                    if vm.gender != "unknown" or vm.ema_age > 0:
+                                        line2 = f"{vm.gender.capitalize()} ({vm.gender_confidence:.0%}) | {vm.ema_age:.1f}y | FaceQ: {vm.face_quality_score:.2f}"
+                                    else:
+                                        line2 = f"Status: [{vm.lifecycle}] | FaceQ: {vm.face_quality_score:.2f}"
+                                    lines = [line1, line2]
+                                else:
+                                    lines = [
+                                        f"Track #{vm.track_id} | {vm.gender.capitalize()} ({vm.gender_confidence:.0%}) | {vm.ema_age:.1f}y",
+                                        f"Status: [{vm.lifecycle}] | FaceQ: {vm.face_quality_score:.2f}",
+                                    ]
                                 break
 
                     import threading

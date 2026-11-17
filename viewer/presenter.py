@@ -45,6 +45,20 @@ class HumanStateViewModel:
     last_latency_ms: float
     timeline_length: int
     capabilities: list[CapabilityViewModel] = field(default_factory=list)
+    person_id: Optional[str] = None
+    person_name: Optional[str] = None
+    identity_confidence: float = 0.0
+    identity_lock: str = "UNLOCKED"
+
+    @property
+    def display_name(self) -> str:
+        if self.person_name and self.person_id:
+            return f"{self.person_name} ({self.person_id})"
+        if self.person_name:
+            return self.person_name
+        if self.person_id:
+            return self.person_id
+        return ""
 
     @property
     def gender(self) -> str:
@@ -101,6 +115,13 @@ class HumanStatePresenter:
         t_first = time.strftime("%H:%M:%S", time.localtime(state.first_seen_utc))
         t_last = time.strftime("%H:%M:%S", time.localtime(state.last_seen_utc))
 
+        p_id = getattr(state.identity, "person_id", None) if hasattr(state, "identity") else None
+        p_name = getattr(state.identity, "category", None) if hasattr(state, "identity") else None
+        if p_name == "UNKNOWN":
+            p_name = p_id
+        id_conf = getattr(state.identity, "recognition_confidence", 0.0) if hasattr(state, "identity") else 0.0
+        id_lock = getattr(state.identity, "identity_lock", "UNLOCKED") if hasattr(state, "identity") else "UNLOCKED"
+
         vm = HumanStateViewModel(
             track_id=state.track_id,
             lifecycle=state.lifecycle.value if isinstance(state.lifecycle, HumanStateLifecycle) else str(state.lifecycle),
@@ -113,6 +134,10 @@ class HumanStatePresenter:
             last_latency_ms=round(state.statistics.last_inference_latency_ms, 1),
             timeline_length=len(state.timeline),
             capabilities=cap_vms,
+            person_id=p_id,
+            person_name=p_name,
+            identity_confidence=id_conf,
+            identity_lock=id_lock,
         )
 
         import threading

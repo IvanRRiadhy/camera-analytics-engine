@@ -92,6 +92,9 @@ class FaceMatchingPlugin(BaseAnalyticsPlugin):
         self._face_detected_start_time: Optional[float] = None
         self._detected_widths_window: List[float] = []
 
+        # Persistent body track identity association
+        self._body_track_identities: Dict[int, Dict[str, Any]] = {}
+
         # Periodic status logging
         self._last_stats_log_time: float = 0.0
 
@@ -474,11 +477,14 @@ class FaceMatchingPlugin(BaseAnalyticsPlugin):
                 self.stats["unregistered_tracks_count"] += 1
 
             if f_track.state == "identified":
-                label = f"{f_track.identified_full_name or f_track.identified_person_id} ({f_track.identified_person_id}) {f_track.identified_score:.2f}"
+                name = f_track.identified_full_name or f_track.identified_person_id or ""
+                label = f"{name} ({f_track.identified_person_id}) {f_track.identified_score:.2f}"
             elif is_unreg:
+                name = "Unregistered Person"
                 best_sim = getattr(f_track, "best_similarity", 0.0)
                 label = f"UNREGISTERED PERSON\nclosest match {best_sim:.2f}, needs {self.config.cosine_threshold:.2f}"
             else:
+                name = ""
                 if self.config.debug_scores and f_track.identified_score > 0.0:
                     label = f"? {f_track.identified_score:.2f}"
                 else:
@@ -489,12 +495,177 @@ class FaceMatchingPlugin(BaseAnalyticsPlugin):
                 "bbox": [float(f_track.x1), float(f_track.y1), float(f_track.x2), float(f_track.y2)],
                 "label": label,
                 "person_id": f_track.identified_person_id or "",
+                "name": name,
                 "similarity": f_track.identified_score,
                 "state": "unregistered" if is_unreg else f_track.state,
                 "best_similarity": getattr(f_track, "best_similarity", 0.0),
                 "is_unregistered": is_unreg,
             })
         return active_face_overlays
+
+    def _match_face_to_body_track(
+        self,
+        face_box: Tuple[float, float, float, float] | List[float],
+        body_tracks: List[Dict[str, Any]],
+    ) -> Optional[int]:
+        """Find the best matching body track ID for a given face bounding box [x1, y1, x2, y2]."""
+        if not body_tracks or len(face_box) < 4:
+            return None
+
+        fx1, fy1, fx2, fy2 = float(face_box[0]), float(face_box[1]), float(face_box[2]), float(face_box[3])
+        fcx = (fx1 + fx2) / 2.0
+        fcy = (fy1 + fy2) / 2.0
+        fw = max(1.0, fx2 - fx1)
+        fh = max(1.0, fy2 - fy1)
+        f_area = fw * fh
+
+        best_track_id: Optional[int] = None
+        best_score: float = -1.0
+
+        for trk in body_tracks:
+            t_id = trk.get("track_id")
+            if t_id is None:
+                continue
+
+            raw_box = trk.get("bbox")
+            if not raw_box or len(raw_box) < 4:
+                continue
+
+            bx1, by1, bx2, by2 = float(raw_box[0]), float(raw_box[1]), float(raw_box[2]), float(raw_box[3])
+            bw = max(1.0, bx2 - bx1)
+            bh = max(1.0, by2 - by1)
+
+            # 1. Pose Keypoints check (Nose, Eyes, Ears = keypoints 0..4)
+            kps_obj = trk.get("keypoints")
+            if kps_obj is None and isinstance(trk.get("detection"), object):
+                kps_obj = getattr(trk.get("detection"), "keypoints", None)
+
+            kps_matched = False
+            if kps_obj and hasattr(kps_obj, "keypoints"):
+                raw_kps = kps_obj.keypoints
+                head_kps = [
+                    (float(kp.x), float(kp.y))
+                    for kp in raw_kps[:5]
+                    if getattr(kp, "confidence", 0.0) > 0.35 and getattr(kp, "x", 0.0) > 0
+                ]
+                if head_kps:
+                    hx = sum(pt[0] for pt in head_kps) / len(head_kps)
+                    hy = sum(pt[1] for pt in head_kps) / len(head_kps)
+                    dist = float(np.hypot(fcx - hx, fcy - hy))
+                    max_d = max(fw, fh) * 1.5
+                    if dist <= max_d:
+                        score = 100.0 - (dist / max(1.0, max_d)) * 50.0
+                        if score > best_score:
+                            best_score = score
+                            best_track_id = int(t_id)
+                            kps_matched = True
+
+            if kps_matched:
+                continue
+
+            # 2. Geometric upper body containment & head proximity
+            ub_y1 = by1 - 0.15 * bh
+            ub_y2 = by1 + 0.55 * bh
+            ub_x1 = bx1 - 0.15 * bw
+            ub_x2 = bx2 + 0.15 * bw
+
+            if ub_x1 <= fcx <= ub_x2 and ub_y1 <= fcy <= ub_y2:
+                ix1 = max(fx1, ub_x1)
+                iy1 = max(fy1, ub_y1)
+                ix2 = min(fx2, ub_x2)
+                iy2 = min(fy2, ub_y2)
+                iw = max(0.0, ix2 - ix1)
+                ih = max(0.0, iy2 - iy1)
+                coverage = (iw * ih) / f_area
+
+                expected_head_x = (bx1 + bx2) / 2.0
+                expected_head_y = by1 + 0.12 * bh
+                dist = float(np.hypot(fcx - expected_head_x, fcy - expected_head_y))
+                norm_dist = dist / max(1.0, bh)
+
+                score = (coverage * 10.0) - norm_dist
+                if coverage > 0.25 and score > best_score:
+                    best_score = score
+                    best_track_id = int(t_id)
+
+        return best_track_id
+
+    def _sync_body_track_identities(
+        self,
+        context: Any,
+        active_face_overlays: List[Dict[str, Any]],
+        now_ts: float,
+    ) -> None:
+        """Associate face recognition identities with body tracks and preserve identity across frames."""
+        body_tracks = getattr(context, "tracks", []) or []
+        human_states = getattr(context, "human_states", {}) or {}
+
+        active_body_ids = set()
+        for trk in body_tracks:
+            t_id = trk.get("track_id")
+            if t_id is not None:
+                try:
+                    active_body_ids.add(int(t_id))
+                except (ValueError, TypeError):
+                    pass
+
+        # 1. Match current face detections to body tracks
+        for face in active_face_overlays:
+            f_box = face.get("bbox")
+            if not f_box:
+                continue
+
+            f_state = str(face.get("state", ""))
+            p_id = face.get("person_id") or ""
+            p_name = face.get("name") or p_id
+            sim = float(face.get("similarity", 0.0))
+            is_unreg = bool(face.get("is_unregistered", False))
+
+            matched_body_id = self._match_face_to_body_track(f_box, body_tracks)
+            if matched_body_id is not None:
+                face["body_track_id"] = matched_body_id
+
+                if f_state == "identified" and p_id:
+                    self._body_track_identities[matched_body_id] = {
+                        "person_id": p_id,
+                        "name": p_name or p_id,
+                        "confidence": sim,
+                        "lock": "LOCKED",
+                        "last_seen_utc": now_ts,
+                    }
+                elif is_unreg:
+                    existing = self._body_track_identities.get(matched_body_id)
+                    # Don't overwrite an already locked identified person with UNREGISTERED
+                    if not existing or existing.get("lock") != "LOCKED":
+                        best_sim = float(face.get("best_similarity", sim))
+                        self._body_track_identities[matched_body_id] = {
+                            "person_id": "UNREGISTERED",
+                            "name": "Unregistered Person",
+                            "confidence": best_sim,
+                            "lock": "UNLOCKED",
+                            "last_seen_utc": now_ts,
+                        }
+
+        # 2. Synchronize persistent identity cache to current frame human_states
+        stale_threshold_s = 10.0
+        for b_id in list(self._body_track_identities.keys()):
+            id_info = self._body_track_identities[b_id]
+            if b_id in active_body_ids:
+                # Body track is still active in scene! Refresh freshness
+                id_info["last_seen_utc"] = now_ts
+
+                # Enrich HumanState domain model
+                if b_id in human_states:
+                    st = human_states[b_id]
+                    if hasattr(st, "identity"):
+                        st.identity.person_id = id_info["person_id"]
+                        st.identity.category = id_info["name"]
+                        st.identity.recognition_confidence = id_info["confidence"]
+                        st.identity.identity_lock = id_info["lock"]
+            else:
+                # Body track no longer seen
+                if (now_ts - id_info.get("last_seen_utc", 0.0)) > stale_threshold_s:
+                    self._body_track_identities.pop(b_id, None)
 
     def process(self, context: Any) -> List[BaseRuntimeEvent]:
         """Execute face detection, tracking, metric embedding, consensus, and event emission."""
@@ -552,6 +723,9 @@ class FaceMatchingPlugin(BaseAnalyticsPlugin):
                 if hasattr(context, "metadata") and isinstance(context.metadata, dict):
                     context.metadata["face_matches"] = active_face_overlays
                 setattr(context, "face_matches", active_face_overlays)
+
+            # Synchronize face recognition identities to persistent body track HumanState
+            self._sync_body_track_identities(context, active_face_overlays, now_ts)
 
             # Periodic (10s) Operational Health Status Log
             if now_ts - self._last_stats_log_time >= 10.0:
@@ -645,6 +819,7 @@ class FaceMatchingPlugin(BaseAnalyticsPlugin):
         self.gallery = None
         self.tracker = FaceIoUTracker()
         self._consensus_buffers.clear()
+        self._body_track_identities.clear()
 
         self.state = PluginState.STOPPED
         logger.info("[Plugin:Face Matching] Stopped and models released.")

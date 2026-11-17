@@ -21,7 +21,18 @@ def _resolve_default_path(env_var: Optional[str], default_rel: str) -> str:
 
     if getattr(sys, "frozen", False):
         exe_dir = Path(sys.executable).resolve().parent
-        return str(exe_dir / default_rel)
+        direct_path = exe_dir / default_rel
+        if direct_path.exists():
+            return str(direct_path)
+        # Check standard models/face location in bundle
+        filename = os.path.basename(default_rel)
+        face_sub_path = exe_dir / "models" / "face" / filename
+        if face_sub_path.exists():
+            return str(face_sub_path)
+        data_sub_path = exe_dir / "data" / "faces"
+        if ("data" in default_rel or "faces" in default_rel) and data_sub_path.exists():
+            return str(data_sub_path)
+        return str(direct_path)
 
     # In source mode, anchor to current working directory or relative path
     cwd_path = Path.cwd() / default_rel
@@ -33,6 +44,11 @@ def _resolve_default_path(env_var: Optional[str], default_rel: str) -> str:
     repo_path = repo_root / default_rel
     if repo_path.exists():
         return str(repo_path)
+
+    filename = os.path.basename(default_rel)
+    repo_face_path = repo_root / "camera_analytics" / "models" / "face" / filename
+    if repo_face_path.exists():
+        return str(repo_face_path)
 
     return str(cwd_path)
 
@@ -100,11 +116,11 @@ class FaceMatchConfig:
 
         # Handle string paths with env/frozen resolution
         if "gallery_path" in data and data["gallery_path"]:
-            cfg.gallery_path = _resolve_default_path(None, str(data["gallery_path"]))
+            cfg.gallery_path = _resolve_default_path("FACE_MATCH_GALLERY", str(data["gallery_path"]))
         if "yunet_weights" in data and data["yunet_weights"]:
-            cfg.yunet_weights = _resolve_default_path(None, str(data["yunet_weights"]))
+            cfg.yunet_weights = _resolve_default_path("FACE_DETECTOR_WEIGHTS", str(data["yunet_weights"]))
         if "sface_weights" in data and data["sface_weights"]:
-            cfg.sface_weights = _resolve_default_path(None, str(data["sface_weights"]))
+            cfg.sface_weights = _resolve_default_path("FACE_RECOGNIZER_WEIGHTS", str(data["sface_weights"]))
 
         if "frame_stride" in data:
             cfg.frame_stride = max(1, int(data["frame_stride"]))
