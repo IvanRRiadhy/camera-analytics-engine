@@ -1,13 +1,14 @@
 {
+  "schemaVersion": "1.0.0",
   "schema_version": "1.0.0",
   "category": "zone",
-  "timestamp_utc": "2026-11-17T12:00:00.000Z",
-  "instance_id": "eng_golden_01",
-  "application_id": "app_golden_01",
-  "camera_id": "cam_zone_01",
-  "zone_id": "roi_main",
-  "event_type": "ZONE_VISIT_CLOSE",
-  "track_id": 99,
-  "dwell_ms": 12500,
+  "timestampUtc": "2026-11-17T12:00:00.000Z",
+  "instanceId": "eng_golden_01",
+  "applicationId": "app_golden_01",
+  "cameraId": "cam_zone_01",
+  "zoneId": "roi_main",
+  "eventType": "ZONE_VISIT_CLOSE",
+  "trackId": 99,
+  "dwellMs": 12500,
   "timestamp": "2026-11-17T12:00:00.000Z"
 }

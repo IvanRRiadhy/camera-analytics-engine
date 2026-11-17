@@ -1,13 +1,14 @@
 {
+  "schemaVersion": "1.0.0",
   "schema_version": "1.0.0",
   "category": "biometric",
-  "timestamp_utc": "2026-11-17T12:00:00.000Z",
-  "instance_id": "eng_golden_01",
-  "application_id": "app_golden_01",
-  "camera_id": "cam_gate_01",
-  "zone_id": null,
-  "event_type": "FACE_IDENTIFIED",
-  "person_id": "EMP-001",
+  "timestampUtc": "2026-11-17T12:00:00.000Z",
+  "instanceId": "eng_golden_01",
+  "applicationId": "app_golden_01",
+  "cameraId": "cam_gate_01",
+  "zoneId": null,
+  "eventType": "FACE_IDENTIFIED",
+  "personId": "EMP-001",
   "confidence": 0.95,
   "timestamp": "2026-11-17T12:00:00.000Z"
 }

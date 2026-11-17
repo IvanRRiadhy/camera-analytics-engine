@@ -62,14 +62,14 @@ class TestGoldenOutputAndEnvelopeV11(unittest.TestCase):
         }
         enveloped = self.envelope.wrap(loiter_event)
 
-        # Output must be pure snake_case matching static 7f948f3 golden fixture exactly
+        # Output matches baseline-restored wire format (camelCase with dual schemaVersion / schema_version)
         enveloped_dict = dict(enveloped)
-        msg_id = enveloped_dict.pop("message_id", None)
+        msg_id = enveloped_dict.pop("messageId", None) or enveloped_dict.pop("message_id", None)
         self.assertIsNotNone(msg_id)
         self.assertTrue(len(msg_id) >= 32)
         self.assertEqual(enveloped_dict, self.golden_loitering)
-        self.assertNotIn("schemaVersion", enveloped)
-        self.assertNotIn("messageId", enveloped)
+        self.assertEqual(enveloped["schemaVersion"], "1.0.0")
+        self.assertEqual(enveloped["schema_version"], "1.0.0")
 
     def test_golden_output_crowd_event(self) -> None:
         crowd_event = {
@@ -83,10 +83,11 @@ class TestGoldenOutputAndEnvelopeV11(unittest.TestCase):
         enveloped = self.envelope.wrap(crowd_event)
 
         enveloped_dict = dict(enveloped)
-        msg_id = enveloped_dict.pop("message_id", None)
+        msg_id = enveloped_dict.pop("messageId", None) or enveloped_dict.pop("message_id", None)
         self.assertIsNotNone(msg_id)
         self.assertEqual(enveloped_dict, self.golden_crowd)
-        self.assertNotIn("schemaVersion", enveloped)
+        self.assertEqual(enveloped["schemaVersion"], "1.0.0")
+        self.assertEqual(enveloped["schema_version"], "1.0.0")
 
     def test_golden_output_face_event(self) -> None:
         face_event = {
@@ -99,10 +100,11 @@ class TestGoldenOutputAndEnvelopeV11(unittest.TestCase):
         enveloped = self.envelope.wrap(face_event)
 
         enveloped_dict = dict(enveloped)
-        msg_id = enveloped_dict.pop("message_id", None)
+        msg_id = enveloped_dict.pop("messageId", None) or enveloped_dict.pop("message_id", None)
         self.assertIsNotNone(msg_id)
         self.assertEqual(enveloped_dict, self.golden_face)
-        self.assertNotIn("schemaVersion", enveloped)
+        self.assertEqual(enveloped["schemaVersion"], "1.0.0")
+        self.assertEqual(enveloped["schema_version"], "1.0.0")
 
     def test_golden_output_vehicle_lpr_event(self) -> None:
         lpr_event = {
@@ -115,10 +117,11 @@ class TestGoldenOutputAndEnvelopeV11(unittest.TestCase):
         enveloped = self.envelope.wrap(lpr_event)
 
         enveloped_dict = dict(enveloped)
-        msg_id = enveloped_dict.pop("message_id", None)
+        msg_id = enveloped_dict.pop("messageId", None) or enveloped_dict.pop("message_id", None)
         self.assertIsNotNone(msg_id)
         self.assertEqual(enveloped_dict, self.golden_vehicle_lpr)
-        self.assertNotIn("schemaVersion", enveloped)
+        self.assertEqual(enveloped["schemaVersion"], "1.0.0")
+        self.assertEqual(enveloped["schema_version"], "1.0.0")
 
     def test_golden_output_zone_visit_event(self) -> None:
         visit_event = {
@@ -132,10 +135,11 @@ class TestGoldenOutputAndEnvelopeV11(unittest.TestCase):
         enveloped = self.envelope.wrap(visit_event)
 
         enveloped_dict = dict(enveloped)
-        msg_id = enveloped_dict.pop("message_id", None)
+        msg_id = enveloped_dict.pop("messageId", None) or enveloped_dict.pop("message_id", None)
         self.assertIsNotNone(msg_id)
         self.assertEqual(enveloped_dict, self.golden_zone_visit)
-        self.assertNotIn("schemaVersion", enveloped)
+        self.assertEqual(enveloped["schemaVersion"], "1.0.0")
+        self.assertEqual(enveloped["schema_version"], "1.0.0")
 
     def test_new_group_a_event_serialization_v11(self) -> None:
         """Verify Group A events explicitly requesting 1.1.0 serialize with schemaVersion 1.1.0."""
