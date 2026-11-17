@@ -143,6 +143,8 @@ class ZoneManager:
                 metadata=z_data.get("metadata", {}),
                 transform_engine=transform,
             )
+            zone.rules = list(z_data.get("rules", []))
+            zone.exclusion_zones = list(z_data.get("exclusion_zones", z_data.get("exclusionZones", [])))
 
             self._cache.put_zone(camera_id, zone)
             loaded_zones.append(zone)

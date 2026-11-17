@@ -34,15 +34,30 @@ class HumanSnapshotMapper:
         age_conf = state.demographics.age_confidence if state else 0.0
         age_lock = state.demographics.age_lock if state else "UNLOCKED"
 
+        # Identity fields (Face Recognition / Known Person link)
+        person_id = state.identity.person_id if state else None
+        person_name = state.identity.category if (state and state.identity.category != "UNKNOWN") else (person_id or None)
+        id_conf = state.identity.recognition_confidence if state else 0.0
+        id_lock = state.identity.identity_lock if state else "UNLOCKED"
+
         # Quality & Visibility
         face_quality = representation.face_quality_score if representation else 0.0
         visibility = representation.visibility_score if representation else 1.0
 
         # Processing state
-        proc_state = "COMPLETED" if (gender_lock == "LOCKED" and age_lock == "LOCKED") else "IDLE"
+        if id_lock == "LOCKED" or person_id is not None:
+            proc_state = "IDENTIFIED"
+        elif gender_lock == "LOCKED" and age_lock == "LOCKED":
+            proc_state = "COMPLETED"
+        else:
+            proc_state = "IDLE"
 
         return {
             "trackId": track_id,
+            "personId": person_id,
+            "name": person_name,
+            "identificationConfidence": round(id_conf, 3),
+            "identityLock": id_lock,
             "gender": gender,
             "genderConfidence": round(gender_conf, 3),
             "genderLock": gender_lock,

@@ -196,6 +196,25 @@ class StandaloneConfigurationProvider(ConfigurationProvider):
 
                 pts = [Point(x=int(p[0]), y=int(p[1])) for p in z_raw.get("points", [])]
                 color = tuple(z_raw.get("color", [0, 255, 0]))
+                rules = list(z_raw.get("rules", []))
+                raw_exclusions = z_raw.get("exclusion_zones", z_raw.get("exclusionZones", []))
+                parsed_exclusions: list[list[Point]] = []
+                for ex in raw_exclusions:
+                    pts_list: list[Point] = []
+                    raw_pts = ex if isinstance(ex, list) else (ex.get("points", []) if isinstance(ex, dict) else [])
+                    for p in raw_pts:
+                        if isinstance(p, (list, tuple)) and len(p) >= 2:
+                            pts_list.append(Point(x=int(p[0]), y=int(p[1])))
+                        elif isinstance(p, Point):
+                            pts_list.append(p)
+                    if len(pts_list) >= 3:
+                        parsed_exclusions.append(pts_list)
+                    elif pts_list:
+                        logger.warning(
+                            "Ignoring invalid exclusion zone for zone %s: requires at least 3 vertices, got %d",
+                            z_id,
+                            len(pts_list),
+                        )
 
                 zone_obj = Zone(
                     zone_id=z_id,
@@ -204,10 +223,18 @@ class StandaloneConfigurationProvider(ConfigurationProvider):
                     points=pts,
                     color=color,
                     metadata=z_raw.get("metadata", {}),
+                    rules=rules,
+                    exclusion_zones=parsed_exclusions,
                 )
                 zones_dict[z_id] = zone_obj
 
             # Construct Camera Entity with Zones
+            cam_metadata: dict[str, Any] = {}
+            if "calibration" in cam_data:
+                cam_metadata["calibration"] = cam_data["calibration"]
+            elif "metadata" in cam_data and isinstance(cam_data["metadata"], dict):
+                cam_metadata.update(cam_data["metadata"])
+
             camera_obj = Camera(
                 camera_id=cam_id,
                 name=cam_name,
@@ -216,6 +243,7 @@ class StandaloneConfigurationProvider(ConfigurationProvider):
                 zones=zones_dict,
                 raw_zones_payload=loaded_raw_zones,
                 status=CameraStatus.ONLINE,
+                metadata=cam_metadata,
             )
             cameras_map[cam_id] = camera_obj
 
@@ -368,6 +396,7 @@ class StandaloneConfigurationProvider(ConfigurationProvider):
                     fps=fps,
                     zones=tuple(zones_dict.values()),
                     raw_zones_payload=tuple(loaded_raw_zones),
+                    metadata=cam_metadata,
                 ),
                 source=SourceConfig(source_type="rtsp", uri=rtsp_url, params=source_params),
                 detector=DetectorConfig(device=device),

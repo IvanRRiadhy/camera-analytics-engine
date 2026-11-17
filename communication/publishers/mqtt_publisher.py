@@ -58,8 +58,11 @@ class MQTTPublisher(EventPublisher):
         retain: bool = False,
         client_id: Optional[str] = None,
         keepalive: int = 60,
+        username: Optional[str] = None,
+        password: Optional[str] = None,
+        **kwargs: Any,
     ) -> None:
-        super().__init__(name=name, enabled=enabled)
+        super().__init__(name=name, enabled=enabled, **kwargs)
         self._broker_host = broker
         self._broker_port = port
         self._topic_template = topic
@@ -68,6 +71,8 @@ class MQTTPublisher(EventPublisher):
         self._retain = retain
         self._client_id = client_id or f"camera_analytics_{id(self)}"
         self._keepalive = keepalive
+        self._username = username
+        self._password = password
 
         self._client: Any = None
         self._paho: Any = None
@@ -91,6 +96,8 @@ class MQTTPublisher(EventPublisher):
         self._qos = config.get("qos", self._qos)
         self._retain = config.get("retain", self._retain)
         self._keepalive = config.get("keepalive", self._keepalive)
+        self._username = config.get("username", self._username)
+        self._password = config.get("password", self._password)
         if "client_id" in config:
             self._client_id = config["client_id"]
 
@@ -114,6 +121,9 @@ class MQTTPublisher(EventPublisher):
                 client = self._paho.Client(client_id=self._client_id, clean_session=True)
             client.on_connect = self._on_connect
             client.on_disconnect = self._on_disconnect
+
+            if self._username:
+                client.username_pw_set(self._username, self._password)
 
             client.connect_async(self._broker_host, self._broker_port, keepalive=self._keepalive)
             client.loop_start()

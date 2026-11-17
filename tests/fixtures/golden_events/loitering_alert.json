@@ -1,0 +1,15 @@
+{
+  "schema_version": "1.0.0",
+  "category": "behavior",
+  "timestamp_utc": "2026-11-17T12:00:00.000Z",
+  "instance_id": "eng_golden_01",
+  "application_id": "app_golden_01",
+  "camera_id": "cam_lobby_01",
+  "zone_id": "zone_restricted",
+  "event_type": "LOITERING_ALERT",
+  "track_id": 42,
+  "timestamp": "2026-11-17T12:00:00.000Z",
+  "dwell_ms": 30000,
+  "severity": "WARNING",
+  "message": "Track 42 loitering in zone_restricted"
+}

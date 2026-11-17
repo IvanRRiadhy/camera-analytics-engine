@@ -38,6 +38,46 @@ def format_utc_iso(ts_s: float) -> str:
     return dt.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
 
+def to_camel_case(s: str) -> str:
+    """Convert snake_case string to camelCase."""
+    if not isinstance(s, str) or "_" not in s:
+        return s
+    parts = s.split("_")
+    return parts[0] + "".join(p.capitalize() for p in parts[1:])
+
+
+class CamelCaseDict(dict):
+    """Dictionary supporting transparent camelCase lookups with snake_case fallbacks."""
+
+    def __getitem__(self, key: str) -> Any:
+        if super().__contains__(key):
+            return super().__getitem__(key)
+        if key == "dwell_s" and super().__contains__("dwellMs"):
+            return super().__getitem__("dwellMs") / 1000.0
+        if key == "dwell_ms" and super().__contains__("dwellMs"):
+            return super().__getitem__("dwellMs")
+        if "_" in key:
+            c = to_camel_case(key)
+            if super().__contains__(c):
+                return super().__getitem__(c)
+        return super().__getitem__(key)
+
+    def __contains__(self, key: str) -> bool:
+        if super().__contains__(key):
+            return True
+        if key in ("dwell_s", "dwell_ms") and super().__contains__("dwellMs"):
+            return True
+        if "_" in key:
+            return super().__contains__(to_camel_case(key))
+        return False
+
+    def get(self, key: str, default: Any = None) -> Any:
+        try:
+            return self[key]
+        except KeyError:
+            return default
+
+
 class ZoneVisitOutbox:
     """Thread-safe, bounded in-memory outbox drained by a background worker thread.
 
@@ -421,21 +461,21 @@ class ZoneVisitPublisher:
             visit_id = f"{self.engine_id}:{self.camera_id}:{zone_id}:{track_id}:{t_in_ms}"
 
             if evt.action == ZoneEventAction.ENTER:
-                msg = {
+                msg = CamelCaseDict({
                     "type": "analytics.visit",
                     "schema": "1.4",
                     "event": "open",
-                    "visit_id": visit_id,
-                    "engine_id": self.engine_id,
-                    "camera_id": self.camera_id,
-                    "zone_id": zone_id,
-                    "area_id": area_id,
+                    "visitId": visit_id,
+                    "engineId": self.engine_id,
+                    "cameraId": self.camera_id,
+                    "zoneId": zone_id,
+                    "areaId": area_id,
                     "kind": "zone",
-                    "t_in_utc": format_utc_iso(t_in_s),
-                    "open_reason": evt.visit.open_reason or ("carried_over" if evt.visit.carried_over else "persistence"),
-                    "carried_over": bool(evt.visit.carried_over),
-                    "person_id": None,
-                }
+                    "tInUtc": format_utc_iso(t_in_s),
+                    "openReason": evt.visit.open_reason or ("carried_over" if evt.visit.carried_over else "persistence"),
+                    "carriedOver": bool(evt.visit.carried_over),
+                    "personId": getattr(evt.visit, "person_id", None),
+                })
                 if self.snapshot_config and self.snapshot_config.save_snapshot:
                     if "open" in self.snapshot_config.snapshot_on:
                         from pathlib import Path
@@ -451,31 +491,33 @@ class ZoneVisitPublisher:
                         # Relative to base_d for uniform representation
                         try:
                             rel_p = snap_p.relative_to(base_d)
-                            msg["snapshot_ref"] = str(rel_p).replace("\\", "/")
+                            msg["snapshotRef"] = str(rel_p).replace("\\", "/")
                         except ValueError:
-                            msg["snapshot_ref"] = str(snap_p).replace("\\", "/")
+                            msg["snapshotRef"] = str(snap_p).replace("\\", "/")
                 self.outbox.enqueue(kind="open", payload=msg)
 
             elif evt.action == ZoneEventAction.EXIT:
                 t_out_s = float(evt.visit.t_out) if evt.visit.t_out is not None else float(evt.timestamp_s)
-                msg = {
+                dwell_s_val = float(evt.visit.dwell_s)
+                dwell_ms_val = int(round(dwell_s_val * 1000))
+                msg = CamelCaseDict({
                     "type": "analytics.visit",
                     "schema": "1.4",
                     "event": "close",
-                    "visit_id": visit_id,
-                    "engine_id": self.engine_id,
-                    "camera_id": self.camera_id,
-                    "zone_id": zone_id,
-                    "area_id": area_id,
+                    "visitId": visit_id,
+                    "engineId": self.engine_id,
+                    "cameraId": self.camera_id,
+                    "zoneId": zone_id,
+                    "areaId": area_id,
                     "kind": "zone",
-                    "t_in_utc": format_utc_iso(t_in_s),
-                    "open_reason": evt.visit.open_reason or ("carried_over" if evt.visit.carried_over else "persistence"),
-                    "carried_over": bool(evt.visit.carried_over),
-                    "person_id": None,
-                    "t_out_utc": format_utc_iso(t_out_s),
-                    "dwell_s": round(float(evt.visit.dwell_s), 1),
-                    "close_reason": str(evt.visit.close_reason or "grace_expired"),
-                }
+                    "tInUtc": format_utc_iso(t_in_s),
+                    "openReason": evt.visit.open_reason or ("carried_over" if evt.visit.carried_over else "persistence"),
+                    "carriedOver": bool(evt.visit.carried_over),
+                    "personId": getattr(evt.visit, "person_id", None),
+                    "tOutUtc": format_utc_iso(t_out_s),
+                    "dwellMs": dwell_ms_val,
+                    "closeReason": str(evt.visit.close_reason or "grace_expired"),
+                })
                 if self.snapshot_config and self.snapshot_config.save_snapshot:
                     if "close" in self.snapshot_config.snapshot_on:
                         from pathlib import Path
@@ -490,9 +532,9 @@ class ZoneVisitPublisher:
                         )
                         try:
                             rel_p = snap_p.relative_to(base_d)
-                            msg["snapshot_ref"] = str(rel_p).replace("\\", "/")
+                            msg["snapshotRef"] = str(rel_p).replace("\\", "/")
                         except ValueError:
-                            msg["snapshot_ref"] = str(snap_p).replace("\\", "/")
+                            msg["snapshotRef"] = str(snap_p).replace("\\", "/")
                 self.outbox.enqueue(kind="close", payload=msg)
 
         except Exception as exc:
@@ -527,7 +569,7 @@ class ZoneVisitPublisher:
                     continue
 
                 open_visits = self.get_open_visits_fn(camera_id, zone_id, timestamp_s, self.engine_id)
-                sorted_visit_ids = tuple(sorted(v["visit_id"] for v in open_visits))
+                sorted_visit_ids = tuple(sorted((v.get("visitId") or v.get("visit_id") or "") for v in open_visits))
 
                 # Snapshot signature uses (entered, exited, carried_over, sorted open visit ids) - NOT dwell!
                 sig = (cnt.entered, cnt.exited, cnt.carried_over, sorted_visit_ids)
@@ -565,23 +607,36 @@ class ZoneVisitPublisher:
                     if counts_since_str and "." not in counts_since_str and counts_since_str.endswith("Z"):
                         counts_since_str = counts_since_str[:-1] + ".000Z"
 
-                    snapshot_msg = {
+                    counters_dict = CamelCaseDict({
+                        "entered": cnt.entered,
+                        "exited": cnt.exited,
+                        "carriedOver": cnt.carried_over,
+                        "countsSinceUtc": counts_since_str,
+                    })
+                    camel_open_visits = []
+                    for v in open_visits:
+                        if isinstance(v, dict):
+                            v_camel = CamelCaseDict({
+                                "visitId": v.get("visitId") or v.get("visit_id"),
+                                "tInUtc": v.get("tInUtc") or v.get("t_in_utc"),
+                                "dwellMs": v.get("dwellMs") if v.get("dwellMs") is not None else int(round(float(v.get("dwell_s") or 0.0) * 1000)),
+                            })
+                            camel_open_visits.append(v_camel)
+                        else:
+                            camel_open_visits.append(v)
+
+                    snapshot_msg = CamelCaseDict({
                         "type": "analytics.visit",
                         "schema": "1.4",
                         "event": "snapshot",
-                        "engine_id": self.engine_id,
-                        "camera_id": camera_id,
-                        "zone_id": zone_id,
-                        "area_id": area_id,
-                        "at_utc": format_utc_iso(timestamp_s),
-                        "counters": {
-                            "entered": cnt.entered,
-                            "exited": cnt.exited,
-                            "carried_over": cnt.carried_over,
-                            "counts_since_utc": counts_since_str,
-                        },
-                        "open_visits": open_visits,
-                    }
+                        "engineId": self.engine_id,
+                        "cameraId": camera_id,
+                        "zoneId": zone_id,
+                        "areaId": area_id,
+                        "atUtc": format_utc_iso(timestamp_s),
+                        "counters": counters_dict,
+                        "openVisits": camel_open_visits,
+                    })
                     self.outbox.enqueue(kind="snapshot", payload=snapshot_msg)
                     self._last_snapshot_ts[zone_id] = timestamp_s
                     self._last_snapshot_sig[zone_id] = sig

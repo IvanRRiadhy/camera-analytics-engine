@@ -122,6 +122,10 @@ class CameraAnalyticsSnapshot:
     loitering: Optional[LoiteringState] = None
     zone_occupancy: Optional[ZoneOccupancyState] = None
     human_state: Optional[Dict[str, Any]] = None
+    running: Optional[Any] = None
+    fall: Optional[Any] = None
+    abandoned_object: Optional[Any] = None
+    tailgating: Optional[Any] = None
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert typed snapshot to camelCase JSON dictionary for transport."""
@@ -175,6 +179,18 @@ class CameraAnalyticsSnapshot:
                 "byCamera": {},
                 "occupancyByZone": self.zone_occupancy.occupancy_by_zone,
             }
+
+        if "running" not in plugins_dict and self.running is not None:
+            plugins_dict["running"] = self.running.to_dict() if hasattr(self.running, "to_dict") else self.running
+
+        if "fall" not in plugins_dict and self.fall is not None:
+            plugins_dict["fall"] = self.fall.to_dict() if hasattr(self.fall, "to_dict") else self.fall
+
+        if "abandonedObject" not in plugins_dict and self.abandoned_object is not None:
+            plugins_dict["abandonedObject"] = self.abandoned_object.to_dict() if hasattr(self.abandoned_object, "to_dict") else self.abandoned_object
+
+        if "tailgating" not in plugins_dict and self.tailgating is not None:
+            plugins_dict["tailgating"] = self.tailgating.to_dict() if hasattr(self.tailgating, "to_dict") else self.tailgating
 
         res: Dict[str, Any] = {
             "messageId": self.message_id,

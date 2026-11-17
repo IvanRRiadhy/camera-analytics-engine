@@ -29,13 +29,19 @@ logger = logging.getLogger(__name__)
 # Unambiguous identity keys stripped everywhere across all events outside 'full' mode
 UNAMBIGUOUS_NAME_KEYS = {
     "full_name",
+    "fullname",
     "first_name",
+    "firstname",
     "last_name",
+    "lastname",
     "display_name",
+    "displayname",
     "person_name",
+    "personname",
     "department",
     "email",
     "job_title",
+    "jobtitle",
 }
 
 # Ambiguous keys stripped only inside biometric events (e.g. FACE_IDENTIFIED, PERSON_*)
@@ -124,11 +130,12 @@ def normalize_person_id_for_hash(person_id: str) -> str:
 def _recursive_strip_name_keys(obj: Any, strip_keys_lower: set[str]) -> Any:
     """Recursively strip name-like keys across all dictionaries and lists (case-insensitive)."""
     if isinstance(obj, dict):
-        return {
-            k: _recursive_strip_name_keys(v, strip_keys_lower)
-            for k, v in obj.items()
-            if str(k).lower() not in strip_keys_lower
-        }
+        cls = type(obj)
+        res = cls()
+        for k, v in obj.items():
+            if str(k).lower() not in strip_keys_lower:
+                res[k] = _recursive_strip_name_keys(v, strip_keys_lower)
+        return res
     elif isinstance(obj, list):
         return [_recursive_strip_name_keys(item, strip_keys_lower) for item in obj]
     elif isinstance(obj, tuple):
@@ -149,7 +156,8 @@ def _recursive_value_scrub(
     are exempt from plate value scrub.
     """
     is_plate_exempt = (
-        path in ("attributes.plate_text", "attributes.plate", "plate_text", "plate")
+        path in ("attributes.plate_text", "attributes.plate", "plate_text", "plate",
+                 "attributes.plateText", "plateText")
         or path.startswith("attributes.plate.")
         or path.startswith("plate.")
     )
@@ -171,11 +179,13 @@ def _recursive_value_scrub(
     elif isinstance(obj, dict):
         if is_plate_exempt and not name_norm:
             return obj
-        res = {}
+        cls = type(obj)
+        res = cls()
         for k, v in obj.items():
             child_path = f"{path}.{k}" if path else str(k)
             if (
-                (child_path in ("attributes.plate_text", "attributes.plate", "plate_text", "plate")
+                (child_path in ("attributes.plate_text", "attributes.plate", "plate_text", "plate",
+                                "attributes.plateText", "plateText")
                  or child_path.startswith("attributes.plate.")
                  or child_path.startswith("plate."))
                 and not name_norm
@@ -346,19 +356,26 @@ class PrivacyFilter:
         raw_name_for_scrub: Optional[str] = None
 
         # 1. License Plate Processing (VEHICLE_LPR)
-        if "LPR" in evt_type or "VEHICLE" in evt_type or "plate_text" in attrs:
-            raw_text = str(attrs.get("plate_text", "")).strip()
+        if "LPR" in evt_type or "VEHICLE" in evt_type or "plate_text" in attrs or "plateText" in attrs:
+            raw_text = str(attrs.get("plateText", attrs.get("plate_text", ""))).strip()
             status = str(attrs.get("status", "REVIEW"))
             if raw_text:
                 raw_plate_for_scrub = raw_text
 
             disp_text, plate_dict, raw_kept = self._format_and_filter_plate(raw_text, status)
-            attrs["plate_text"] = disp_text
+            if "plateText" in attrs or "plate_text" not in attrs:
+                attrs["plateText"] = disp_text
+                attrs["plate_text"] = disp_text
+            else:
+                attrs["plate_text"] = disp_text
+                attrs["plateText"] = disp_text
             attrs["plate"] = plate_dict
 
             if raw_kept is not None:
+                attrs["rawText"] = raw_kept
                 attrs["raw_text"] = raw_kept
             else:
+                attrs.pop("rawText", None)
                 attrs.pop("raw_text", None)
 
         # 2. Identity & Person Processing (FACE_IDENTIFIED or people analytics)
@@ -369,12 +386,12 @@ class PrivacyFilter:
         if raw_cat is not None:
             category = str(raw_cat.value if hasattr(raw_cat, "value") else raw_cat).lower()
         else:
-            plugin_name = str(filtered.get("plugin_name", attrs.get("plugin_name", "")))
+            plugin_name = str(filtered.get("pluginName", filtered.get("plugin_name", attrs.get("pluginName", attrs.get("plugin_name", "")))))
             category = map_category(evt_type, plugin_name)
         is_biometric = (category == "biometric")
 
         # Capture raw person name for value scrubbing before stripping
-        name_keys = ("full_name", "person_name", "name") if is_biometric else ("full_name", "person_name")
+        name_keys = ("full_name", "fullName", "person_name", "personName", "name") if is_biometric else ("full_name", "fullName", "person_name", "personName")
         for name_key in name_keys:
             val = attrs.get(name_key) or filtered.get(name_key)
             if val and isinstance(val, str) and val.strip():
@@ -394,10 +411,12 @@ class PrivacyFilter:
 
             # Handle person_id hashing if requested
             if id_mode == "hashed":
-                if "person_id" in attrs and attrs["person_id"]:
-                    attrs["person_id"] = self._hash_person_id(str(attrs["person_id"]))
-                if "person_id" in filtered and filtered["person_id"]:
-                    filtered["person_id"] = self._hash_person_id(str(filtered["person_id"]))
+                for target_dict in (attrs, filtered):
+                    if isinstance(target_dict, dict):
+                        if "person_id" in target_dict and target_dict["person_id"]:
+                            target_dict["person_id"] = self._hash_person_id(str(target_dict["person_id"]))
+                        if "personId" in target_dict and target_dict["personId"]:
+                            target_dict["personId"] = self._hash_person_id(str(target_dict["personId"]))
 
         # 3. Defense-in-depth Value Scrub (Task 1 & Task 3)
         # In plate_mode masked/hashed, scrub plate; in id_mode id_only/hashed, scrub person name

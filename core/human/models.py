@@ -15,9 +15,12 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Optional, Sequence
 import numpy as np
 from numpy.typing import NDArray
+
+if TYPE_CHECKING:
+    from camera_analytics.core.human.kinematics import TrackKinematics
 
 from camera_analytics.core.spatial.models import GroundPointSource, PixelPoint
 from camera_analytics.models.detection import BoundingBox, Keypoint, PoseKeypoints
@@ -241,6 +244,7 @@ class HumanState:
         self.ppe: PPEState = PPEState()
         self.appearance: AppearanceState = AppearanceState()
         self.behavior: BehaviorCueState = BehaviorCueState()
+        self.kinematics: Optional[TrackKinematics] = None
         self.custom_attributes: dict[str, Any] = {}
 
     @property

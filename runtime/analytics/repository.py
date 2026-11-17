@@ -50,11 +50,13 @@ class PluginStateRepository:
                 "metrics": metrics
             }
 
-    def get_state(self, plugin_key: str, state_type: Type[T]) -> Optional[T]:
-        """Retrieve strongly typed plugin state object."""
+    def get_state(self, plugin_key: str, state_type: Optional[Type[T]] = None) -> Optional[Any]:
+        """Retrieve strongly typed plugin state object, or raw object if state_type is None."""
         with self._lock:
             val = self._states.get(plugin_key)
-            if isinstance(val, state_type):
+            if val is None:
+                return None
+            if state_type is None or isinstance(val, state_type):
                 return val
             return None
 

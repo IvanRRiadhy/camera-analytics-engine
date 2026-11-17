@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum, auto
-from typing import Optional
+from typing import Any, Optional
 
 from camera_analytics.models.detection import BoundingBox
 
@@ -69,6 +69,8 @@ class Zone:
         points: Ordered list of vertices defining the zone polygon or line.
         color: Display color as (R, G, B) tuple for visualization.
         metadata: Arbitrary key-value data for module-specific configuration.
+        rules: Optional list of rule identifiers bound to this zone.
+        exclusion_zones: Optional list of polygonal cutout regions where analytics are suppressed.
     """
 
     zone_id: str
@@ -77,6 +79,8 @@ class Zone:
     points: list[Point] = field(default_factory=list)
     color: tuple[int, int, int] = (0, 255, 0)
     metadata: dict[str, object] = field(default_factory=dict)
+    rules: list[str] = field(default_factory=list)
+    exclusion_zones: list[list[Point]] = field(default_factory=list)
 
     @property
     def vertex_count(self) -> int:
@@ -188,3 +192,54 @@ class Zone:
         )
 
         return (inside_count / len(sample_points)) >= min_ratio
+
+
+def is_in_exclusion(point: Any, zone: Any) -> bool:
+    """Check if a point falls within any exclusion zone of the given zone.
+
+    Reuses RayCastingEngine for point-in-polygon containment testing.
+
+    Args:
+        point: Coordinates to test (Point, PixelPoint, (x, y) tuple, or object with x, y).
+        zone: Zone instance, ZoneModel, or object/dict with 'exclusion_zones'.
+
+    Returns:
+        True if the point is inside any exclusion polygon of the zone, False otherwise.
+    """
+    if zone is None or point is None:
+        return False
+
+    exclusion_polys = getattr(zone, "exclusion_zones", None)
+    if not exclusion_polys:
+        if isinstance(zone, dict):
+            exclusion_polys = zone.get("exclusion_zones") or zone.get("exclusionZones")
+        if not exclusion_polys:
+            return False
+
+    # Extract x and y from point
+    if hasattr(point, "x") and hasattr(point, "y"):
+        px, py = int(round(float(point.x))), int(round(float(point.y)))
+    elif isinstance(point, (tuple, list)) and len(point) >= 2:
+        px, py = int(round(float(point[0]))), int(round(float(point[1])))
+    else:
+        return False
+
+    from camera_analytics.core.spatial.models import PixelPoint
+    from camera_analytics.core.spatial.raycasting import RayCastingEngine
+
+    target_pt = PixelPoint(px, py)
+
+    for poly in exclusion_polys:
+        if not poly:
+            continue
+        # Convert polygon points to PixelPoint sequence
+        px_poly: list[PixelPoint] = []
+        for v in poly:
+            if hasattr(v, "x") and hasattr(v, "y"):
+                px_poly.append(PixelPoint(int(round(float(v.x))), int(round(float(v.y)))))
+            elif isinstance(v, (tuple, list)) and len(v) >= 2:
+                px_poly.append(PixelPoint(int(round(float(v[0]))), int(round(float(v[1])))))
+        if len(px_poly) >= 3 and RayCastingEngine.point_in_polygon(target_pt, px_poly):
+            return True
+
+    return False

@@ -17,6 +17,7 @@ from camera_analytics.core.human.models import (
     PPEState,
     ROICropCache,
 )
+from camera_analytics.core.human.kinematics import TrackKinematics, TrackKinematicsService
 from camera_analytics.core.human.quality_estimator import FaceQualityEstimator
 from camera_analytics.core.human.registry import InferenceModelRegistry, ModelMetadata
 from camera_analytics.core.human.representation_extractor import HumanRepresentationExtractor
@@ -49,4 +50,6 @@ __all__ = [
     "HumanAnalyticsScheduler",
     "HumanRuntime",
     "HumanRuntimeResult",
+    "TrackKinematics",
+    "TrackKinematicsService",
 ]

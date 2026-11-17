@@ -32,6 +32,7 @@ class SharedAnalyticsContext:
     pose_keypoints: list[Any] = field(default_factory=list)
     human_representations: dict[int, Any] = field(default_factory=dict)
     human_states: dict[int, Any] = field(default_factory=dict)
+    track_kinematics: dict[int, Any] = field(default_factory=dict)
     human_summary: dict[str, Any] = field(default_factory=dict)
     zones: list[Any] = field(default_factory=list)
     zone_results: dict[str, Any] = field(default_factory=dict)

@@ -41,6 +41,10 @@ from camera_analytics.core.spatial.models import (
     ZoneTransitionEvent,
     ZoneType,
 )
+from camera_analytics.core.spatial.homography import (
+    CameraCalibrationConfig,
+    HomographyCalibrator,
+)
 from camera_analytics.core.spatial.polygon_loader import PolygonLoader
 from camera_analytics.core.spatial.raycasting import (
     GeometryUtils,
@@ -95,4 +99,6 @@ __all__ = [
     "RenderCommand",
     "RenderPass",
     "OpenCVCanvasRenderer",
+    "CameraCalibrationConfig",
+    "HomographyCalibrator",
 ]

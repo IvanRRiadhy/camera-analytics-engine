@@ -330,6 +330,7 @@ class ContextBuilder:
             )
             ctx.human_representations = human_res.representations
             ctx.human_states = human_res.states
+            ctx.track_kinematics = getattr(human_res, "kinematics", {})
             ctx.human_summary = human_res.summary
             ctx.stage_timings_ms["human_runtime_time_ms"] = human_res.elapsed_ms
 

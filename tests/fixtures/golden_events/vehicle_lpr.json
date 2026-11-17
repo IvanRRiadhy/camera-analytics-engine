@@ -1,0 +1,13 @@
+{
+  "schema_version": "1.0.0",
+  "category": "vehicle",
+  "timestamp_utc": "2026-11-17T12:00:00.000Z",
+  "instance_id": "eng_golden_01",
+  "application_id": "app_golden_01",
+  "camera_id": "cam_entry_01",
+  "zone_id": null,
+  "event_type": "VEHICLE_LPR",
+  "plate_text": "B1234ABC",
+  "confidence": 0.98,
+  "timestamp": "2026-11-17T12:00:00.000Z"
+}

@@ -1,0 +1,13 @@
+{
+  "schema_version": "1.0.0",
+  "category": "behavior",
+  "timestamp_utc": "2026-11-17T12:00:00.000Z",
+  "instance_id": "eng_golden_01",
+  "application_id": "app_golden_01",
+  "camera_id": "cam_hall_01",
+  "zone_id": "zone_crowd",
+  "event_type": "CROWD_ALERT",
+  "count": 15,
+  "threshold": 10,
+  "timestamp": "2026-11-17T12:00:00.000Z"
+}

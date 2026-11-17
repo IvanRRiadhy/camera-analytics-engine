@@ -30,6 +30,7 @@ class HumanRuntimeResult:
 
     representations: dict[int, HumanRepresentation] = field(default_factory=dict)
     states: dict[int, HumanState] = field(default_factory=dict)
+    kinematics: dict[int, Any] = field(default_factory=dict)
     summary: dict[str, Any] = field(default_factory=dict)
     elapsed_ms: float = 0.0
 
@@ -42,12 +43,17 @@ class HumanRuntime:
         cache: Optional[HumanStateCache] = None,
         model_manager: Optional[ModelManager] = None,
         scheduler: Optional[HumanAnalyticsScheduler] = None,
+        calibrator: Optional[Any] = None,
+        enable_kinematics: bool = False,
     ) -> None:
         self.cache = cache or HumanStateCache()
         self.extractor = HumanRepresentationExtractor()
         self.registry = InferenceModelRegistry()
         self.model_manager = model_manager or ModelManager(registry=self.registry)
         self.scheduler = scheduler or HumanAnalyticsScheduler(model_manager=self.model_manager)
+        self.enable_kinematics = bool(enable_kinematics)
+        from camera_analytics.core.human.kinematics import TrackKinematicsService
+        self.kinematics_service = TrackKinematicsService(calibrator=calibrator)
         
         # Auto-register production MiVOLO Age/Gender AI Module
         try:
@@ -112,6 +118,18 @@ class HumanRuntime:
         # 4. Purge inactive/expired tracks from cache
         self.cache.purge_expired(active_track_ids)
 
+        # 4.5. Compute Track Kinematics once per frame (additive, gated)
+        kinematics_map: dict[int, Any] = {}
+        if self.enable_kinematics:
+            kinematics_map = self.kinematics_service.process_frame(
+                human_states=states,
+                human_representations=representations,
+                current_time_s=timestamp_utc,
+            )
+            for t_id, kin in kinematics_map.items():
+                if t_id in states:
+                    states[t_id].kinematics = kin
+
         # 5. Construct Telemetry Summary
         avg_quality = round(total_quality / quality_count, 3) if quality_count > 0 else 0.0
         summary = {
@@ -125,6 +143,7 @@ class HumanRuntime:
         return HumanRuntimeResult(
             representations=representations,
             states=states,
+            kinematics=kinematics_map,
             summary=summary,
             elapsed_ms=round(elapsed_ms, 2),
         )

@@ -36,6 +36,11 @@ EVENT_TYPE_ALIAS_MAP: Dict[str, str] = {
     "zone_exit": "ZONE_EXIT",
     "dwell_time": "DWELL_TIME",
     "cross_line": "CROSS_LINE",
+    "loitering": "LOITERING_ALERT",
+    "loitering_alert": "LOITERING_ALERT",
+    "crowd": "CROWD_ALERT",
+    "crowd_alert": "CROWD_ALERT",
+    "crowd_detection": "CROWD_ALERT",
 }
 
 
@@ -73,24 +78,48 @@ class TrackCooldownTracker:
 
     def __init__(self, cooldown_s: float = 10.0) -> None:
         self.cooldown_s = max(0.0, float(cooldown_s))
-        self._last_emitted: Dict[Tuple[str, Any], float] = {}
+        self._last_emitted: Dict[Tuple[str, Any], Tuple[float, float]] = {}
         self._lock = threading.Lock()
 
-    def is_cooled_down(self, plugin_name: str, track_id: Any, now: Optional[float] = None) -> bool:
-        if self.cooldown_s <= 0.0 or track_id is None:
+    def is_cooled_down(
+        self,
+        plugin_name: str,
+        track_id: Any,
+        now: Optional[float] = None,
+        cooldown_s: Optional[float] = None,
+    ) -> bool:
+        eff_cooldown = max(0.0, float(cooldown_s)) if cooldown_s is not None else self.cooldown_s
+        if eff_cooldown <= 0.0 or track_id is None:
             return True
         if now is None:
             now = time.time()
         key = (str(plugin_name).lower().strip(), track_id)
         with self._lock:
-            last = self._last_emitted.get(key, 0.0)
-            if (now - last) >= self.cooldown_s:
-                self._last_emitted[key] = now
+            entry = self._last_emitted.get(key)
+            last_ts = entry[0] if entry is not None else 0.0
+            if (now - last_ts) >= eff_cooldown:
+                self._last_emitted[key] = (now, eff_cooldown)
                 if len(self._last_emitted) > 1000:
-                    cutoff = now - (self.cooldown_s * 2.0)
-                    self._last_emitted = {k: v for k, v in self._last_emitted.items() if v >= cutoff}
+                    self._last_emitted = {
+                        k: (ts, cd)
+                        for k, (ts, cd) in self._last_emitted.items()
+                        if (now - ts) < (cd * 2.0)
+                    }
                 return True
             return False
+
+    def get_last_emitted(self, plugin_name: str, track_id: Any) -> float:
+        """Return the timestamp when the given (plugin, track) last emitted."""
+        key = (str(plugin_name).lower().strip(), track_id)
+        with self._lock:
+            entry = self._last_emitted.get(key)
+            return entry[0] if entry is not None else 0.0
+
+    def evict(self, plugin_name: str, track_id: Any) -> None:
+        """Evict record for a specific (plugin, track)."""
+        key = (str(plugin_name).lower().strip(), track_id)
+        with self._lock:
+            self._last_emitted.pop(key, None)
 
 
 class EventSnapshotHook:

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum, auto
-from typing import Optional
+from typing import Any, Optional
 
 
 class VisitKind(str, Enum):
@@ -147,6 +147,8 @@ class ZoneEventsConfig:
     far_enter: float = 0.0
     distance_unit: str = "px"
     publish: ZoneEventsPublishConfig = field(default_factory=ZoneEventsPublishConfig)
+    rules: list[str] = field(default_factory=list)
+    exclusion_zones: list[Any] = field(default_factory=list)
 
     @classmethod
     def from_dict(cls, data: Optional[dict]) -> ZoneEventsConfig:
@@ -171,6 +173,8 @@ class ZoneEventsConfig:
             far_enter=float(data.get("far_enter", 0.0)),
             distance_unit=str(data.get("distance_unit", "px")),
             publish=ZoneEventsPublishConfig.from_dict(data.get("publish")),
+            rules=list(data.get("rules", [])),
+            exclusion_zones=list(data.get("exclusion_zones", data.get("exclusionZones", []))),
         )
 
 

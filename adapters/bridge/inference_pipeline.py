@@ -236,7 +236,14 @@ class InferencePipeline:
 
         # Instantiate per-pipeline HumanRuntime facade
         from camera_analytics.core.human.runtime import HumanRuntime
-        self._human_runtime = HumanRuntime()
+        from camera_analytics.core.spatial.homography import CameraCalibrationConfig, HomographyCalibrator
+        calib_dict = (self._camera.metadata or {}).get("calibration") if hasattr(self._camera, "metadata") else None
+        calib_cfg = CameraCalibrationConfig.from_dict(calib_dict)
+        calibrator = HomographyCalibrator(calib_cfg) if calib_cfg.enabled else None
+        # Gate kinematics: enabled only if any active module requires kinematics or calibration is configured
+        _kinematic_modules = {"running_detection", "queue_detection", "fall_detection", "tailgating_detection", "speed_detection"}
+        needs_kinematics = bool(any(m in _kinematic_modules for m in self._enabled_modules) or calib_cfg.enabled)
+        self._human_runtime = HumanRuntime(calibrator=calibrator, enable_kinematics=needs_kinematics)
 
         # Centralized ContextBuilder executing shared services ONCE per frame
         self._context_builder = ContextBuilder(
@@ -458,6 +465,7 @@ class InferencePipeline:
                             ground_point=gp,
                             polygon=poly,
                             bbox_height=bb_h,
+                            zone=zone_obj,
                         )
 
             # Prune vanished tracks

@@ -176,6 +176,8 @@ class ZoneModel:
         default_factory=lambda: datetime.now(timezone.utc)
     )
     frame_resolution: tuple[int, int] = (0, 0)
+    rules: list[str] = field(default_factory=list)
+    exclusion_zones: list[list[PixelPoint]] = field(default_factory=list)
 
     def contains_point(self, point: PixelPoint) -> bool:
         if self.type == ZoneType.FULL_FRAME:

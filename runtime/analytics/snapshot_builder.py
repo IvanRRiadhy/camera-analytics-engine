@@ -46,6 +46,10 @@ class SnapshotBuilder:
         queue_st = repository.get_state("queueDetection", QueueDetectionState)
         loiter_st = repository.get_state("loitering", LoiteringState)
         occ_st = repository.get_state("zoneOccupancy", ZoneOccupancyState)
+        running_st = repository.get_state("running", object)
+        fall_st = repository.get_state("fall", object)
+        abandoned_st = repository.get_state("abandonedObject", object) or repository.get_state("abandoned_object", object)
+        tailgate_st = repository.get_state("tailgating", object)
 
         # Extract Human Domain Telemetry via HumanSnapshotMapper
         human_payload: Optional[dict[str, Any]] = None
@@ -69,6 +73,10 @@ class SnapshotBuilder:
             loitering=loiter_st,
             zone_occupancy=occ_st,
             human_state=human_payload,
+            running=running_st,
+            fall=fall_st,
+            abandoned_object=abandoned_st,
+            tailgating=tailgate_st,
         )
 
         return snapshot

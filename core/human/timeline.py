@@ -41,20 +41,24 @@ class HumanTimeline:
         self.max_age_seconds = max_age_seconds
         self._entries: deque[HumanTimelineEntry] = deque(maxlen=max_entries)
 
-    def append(self, entry: HumanTimelineEntry) -> None:
+    def append(self, entry: HumanTimelineEntry, now: Optional[float] = None) -> None:
         """Append a new timeline entry to the ring buffer."""
         self._entries.append(entry)
-        self.prune_expired()
+        self.prune_expired(now=now if now is not None else entry.timestamp_utc)
 
-    def prune_expired(self) -> None:
+    def prune_expired(self, now: Optional[float] = None) -> None:
         """Remove entries exceeding max_age_seconds."""
-        now = time.time()
-        while self._entries and (now - self._entries[0].timestamp_utc) > self.max_age_seconds:
+        current_time = now if now is not None else time.time()
+        while self._entries and (current_time - self._entries[0].timestamp_utc) > self.max_age_seconds:
             self._entries.popleft()
 
-    def get_entries(self, capability_id: Optional[str] = None) -> list[HumanTimelineEntry]:
+    def get_entries(
+        self,
+        capability_id: Optional[str] = None,
+        now: Optional[float] = None,
+    ) -> list[HumanTimelineEntry]:
         """Return list of active timeline entries, optionally filtered by capability_id."""
-        self.prune_expired()
+        self.prune_expired(now=now)
         if capability_id:
             return [e for e in self._entries if e.capability_id == capability_id]
         return list(self._entries)
