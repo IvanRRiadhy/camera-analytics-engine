@@ -122,7 +122,6 @@ def map_category(event_type: str, plugin_name: str = "") -> str:
     et = str(event_type).upper()
     pn = str(plugin_name).lower()
 
-    # Legacy categorization rules from 7f948f3 (preserved exact order)
     if "VEHICLE" in et or "LPR" in et or "plate" in pn or "vehicle" in pn:
         return "vehicle"
     if et.startswith("FACE") or "FACE" in et or "DEMOGRAPHIC" in et or et == "BIOMETRIC" or "face" in pn or "biometric" in pn:
@@ -131,17 +130,11 @@ def map_category(event_type: str, plugin_name: str = "") -> str:
         return "zone"
     if "COUNT" in et or "CROSS" in et or "people" in pn:
         return "counting"
-
-    # New Group A behavioral analytics exact / prefix matches
-    if et == "FALL_DETECTED" or "safety" in pn:
+    if "SAFETY" in et or "FALL" in et or "PPE" in et or "safety" in pn:
         return "safety"
-    if et == "ABANDONED_OBJECT_ALERT" or et.startswith("TAILGATING_") or "security" in pn:
+    if "SECURITY" in et or "INTRUSION" in et or "TAILGATING" in et or "ABANDONED" in et or "security" in pn:
         return "security"
-    if et in ("RUNNING_DETECTED", "QUEUE_ALERT"):
-        return "behavior"
-
-    # Legacy fallback behavior and system checks from 7f948f3
-    if "ALERT" in et or "LOITER" in et or "CROWD" in et or "QUEUE" in et or "DIRECTION" in et or et in ("ENTER", "STAY", "EXIT"):
+    if "ALERT" in et or "RUN" in et or "LOITER" in et or "CROWD" in et or "QUEUE" in et or "DIRECTION" in et or et in ("ENTER", "STAY", "EXIT"):
         return "behavior"
     if "ALARM" in et or "HEALTH" in et or "STATUS" in et:
         return "system"
@@ -309,40 +302,25 @@ class EventEnvelopeV1:
         else:
             ts_utc = _format_utc_z()
 
-        # Build envelope dictionary
-        # Explicit parameter set only by new Group A emitters (schema_version="1.1.0")
-        if effective_schema_version == ENVELOPE_SCHEMA_V1_1:
-            enveloped = CamelCaseDict({
-                "schemaVersion": ENVELOPE_SCHEMA_V1_1,
-                "schema_version": ENVELOPE_SCHEMA_V1_1,
-                "messageId": str(uuid.uuid4()),
-                "category": cat_str,
-                "timestampUtc": ts_utc,
-                "instanceId": self.instance_id,
-                "applicationId": self.application_id,
-                "cameraId": str(cam_id),
-                "zoneId": zone_id,
-            })
-            converted_base = to_camel_dict(base_dict)
-            for k, v in converted_base.items():
-                if k not in enveloped:
-                    enveloped[k] = v
-            return enveloped
-
-        # Baseline Envelope v1.0.0 output (pure snake_case matching 7f948f3 exactly)
-        enveloped = {
-            "schema_version": ENVELOPE_SCHEMA_V1_0,
-            "message_id": str(uuid.uuid4()),
+        # Build envelope dictionary in CamelCase
+        enveloped = CamelCaseDict({
+            "schemaVersion": effective_schema_version,
+            "schema_version": effective_schema_version,
+            "messageId": str(uuid.uuid4()),
             "category": cat_str,
-            "timestamp_utc": ts_utc,
-            "instance_id": self.instance_id,
-            "application_id": self.application_id,
-            "camera_id": str(cam_id),
-            "zone_id": zone_id,
-        }
-        for k, v in base_dict.items():
+            "timestampUtc": ts_utc,
+            "instanceId": self.instance_id,
+            "applicationId": self.application_id,
+            "cameraId": str(cam_id),
+            "zoneId": zone_id,
+        })
+
+        # Convert base_dict fields recursively into camelCase and wrap in CamelCaseDict
+        converted_base = to_camel_dict(base_dict)
+        for k, v in converted_base.items():
             if k not in enveloped:
                 enveloped[k] = v
+
         return enveloped
 
     def wrap_to_event(
