@@ -1,0 +1,23 @@
+{
+  "type": "analytics.visit",
+  "schema": "1.4",
+  "event": "snapshot",
+  "engineId": "eng_edge_01",
+  "cameraId": "cam_lobby_01",
+  "zoneId": "roi_entrance",
+  "areaId": "area_front",
+  "atUtc": "2026-11-17T07:20:30.000Z",
+  "counters": {
+    "entered": 10,
+    "exited": 8,
+    "carriedOver": 1,
+    "countsSinceUtc": "2026-11-17T00:00:00.000Z"
+  },
+  "openVisits": [
+    {
+      "visitId": "eng_edge_01:cam_lobby_01:roi_entrance:101:1794900000000",
+      "tInUtc": "2026-11-17T07:20:00.000Z",
+      "dwellMs": 30000
+    }
+  ]
+}

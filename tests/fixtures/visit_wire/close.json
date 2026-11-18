@@ -1,0 +1,18 @@
+{
+  "type": "analytics.visit",
+  "schema": "1.4",
+  "event": "close",
+  "visitId": "eng_edge_01:cam_lobby_01:roi_entrance:102:1794900010000",
+  "engineId": "eng_edge_01",
+  "cameraId": "cam_lobby_01",
+  "zoneId": "roi_entrance",
+  "areaId": "area_front",
+  "kind": "zone",
+  "tInUtc": "2026-11-17T07:20:10.000Z",
+  "openReason": "persistence",
+  "carriedOver": false,
+  "personId": "EMP-102",
+  "tOutUtc": "2026-11-17T07:20:25.250Z",
+  "dwellMs": 15250,
+  "closeReason": "exit"
+}
