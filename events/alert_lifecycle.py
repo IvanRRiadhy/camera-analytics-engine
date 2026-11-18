@@ -90,6 +90,45 @@ class AlertLifecycleHelper:
             oldest_key = min(self._active_episodes.keys(), key=lambda k: self._active_episodes[k].last_updated_ts)
             self._active_episodes.pop(oldest_key, None)
 
+    def has_active_episode(
+        self,
+        rule_id: str,
+        camera_id: str,
+        track_id: Optional[int] = None,
+        zone_id: Optional[str] = None,
+    ) -> bool:
+        """Check whether an active episode exists for the specified alert key."""
+        key = self._make_key(camera_id, rule_id, track_id, zone_id)
+        with self._lock:
+            return key in self._active_episodes
+
+    def rekey_episode(
+        self,
+        rule_id: str,
+        camera_id: str,
+        old_track_id: Optional[int],
+        new_track_id: Optional[int],
+        old_zone_id: Optional[str] = None,
+        new_zone_id: Optional[str] = None,
+    ) -> bool:
+        """Re-key an active episode from old_track_id to new_track_id (e.g. for track ID switch adoption).
+
+        Updates the episode's track_id and zone_id in-place.
+        Returns False if the old key does not exist or the new key already exists.
+        """
+        old_key = self._make_key(camera_id, rule_id, old_track_id, old_zone_id)
+        new_key = self._make_key(camera_id, rule_id, new_track_id, new_zone_id)
+        with self._lock:
+            if old_key not in self._active_episodes:
+                return False
+            if new_key in self._active_episodes:
+                return False
+            ep = self._active_episodes.pop(old_key)
+            ep.track_id = new_track_id
+            ep.zone_id = new_zone_id
+            self._active_episodes[new_key] = ep
+            return True
+
     def evaluate_alert(
         self,
         rule_id: str,

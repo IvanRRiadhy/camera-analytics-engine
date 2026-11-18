@@ -1,0 +1,18 @@
+{
+  "plugin_id": "fall_detection",
+  "name": "Fall Detection",
+  "version": "1.0.0",
+  "sdk_version": "1.0.0",
+  "entry_point": "camera_analytics.plugins.fall_detection.plugin.FallDetectionPlugin",
+  "author": "Enterprise Analytics Team",
+  "description": "Monitors person posture and rapid downward drops to detect fall events in real-time.",
+  "capabilities": [
+    "TRACKING",
+    "SPATIAL"
+  ],
+  "execution_policy": {
+    "execution_mode": "EVERY_FRAME",
+    "interval": 1
+  },
+  "priority": 19
+}

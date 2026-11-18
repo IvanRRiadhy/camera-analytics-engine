@@ -1266,3 +1266,30 @@ class TestQueueDetectionPluginPhaseC(unittest.TestCase):
         self.assertEqual(queue[0]["trackId"], 2)  # longer wait time first
         self.assertEqual(queue[1]["trackId"], 1)
         self.assertTrue(any("service_point is set but context.frame is None" in msg for msg in log_ctx.output))
+
+    def test_29_no_spatial_snapshot_epoch_timestamps_wait_ms(self) -> None:
+        """Requirement M: No spatial snapshot at all (spatial_snapshot=None), feed frames for 14 s at epoch timestamps with a stationary track in the queue zone; assert waitMs between 13_000 and 14_500 and <= 86_400_000."""
+        plugin = self._init_plugin(
+            enabled_alerts=True,
+            max_queue_length=0,
+            min_stationary_seconds=1.0,
+            cooldown_seconds=0.0,
+        )
+        tracks = [{"track_id": 1}]
+        h_states = {
+            1: make_human_state(track_id=1, kinematics=make_kinematics(track_id=1, ground_point=(100.0, 100.0), smoothed_velocity_mps=0.1)),
+        }
+        t0 = 1785214800.0  # epoch timestamp >= 946684800
+        # Frame 1 at t0
+        plugin.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=t0, tracks=tracks, zones=[self.zone_queue], human_states=h_states, spatial_snapshot=None))
+        # Feed intermediate frame after 7s
+        plugin.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=t0 + 7.0, tracks=tracks, zones=[self.zone_queue], human_states=h_states, spatial_snapshot=None))
+        # Feed frame at t0 + 14.0s
+        evts = plugin.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=t0 + 14.0, tracks=tracks, zones=[self.zone_queue], human_states=h_states, spatial_snapshot=None))
+        self.assertEqual(len(evts), 1)
+        queue = evts[0].attributes["queue"]
+        self.assertEqual(len(queue), 1)
+        wait_ms = queue[0]["waitMs"]
+        self.assertGreaterEqual(wait_ms, 13_000)
+        self.assertLessEqual(wait_ms, 14_500)
+        self.assertLessEqual(wait_ms, 86_400_000)

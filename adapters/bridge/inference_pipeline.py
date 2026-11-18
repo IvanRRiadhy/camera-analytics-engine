@@ -241,7 +241,7 @@ class InferencePipeline:
         calib_cfg = CameraCalibrationConfig.from_dict(calib_dict)
         calibrator = HomographyCalibrator(calib_cfg) if calib_cfg.enabled else None
         # Gate kinematics: enabled only if any active module requires kinematics, queue alerts are enabled, or calibration is configured
-        _kinematic_modules = {"running_detection", "fall_detection", "tailgating_detection", "speed_detection"}
+        _kinematic_modules = {"running_detection", "tailgating_detection", "speed_detection"}
         queue_cfg = ((self._module_settings or {}).get("queue_detection") or {})
         queue_alerts_on = (
             "queue_detection" in self._enabled_modules
