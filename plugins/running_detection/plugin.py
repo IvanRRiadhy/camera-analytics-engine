@@ -22,6 +22,7 @@ from camera_analytics.plugins.framework.helpers import (
     event_time_utc,
     extract_person_identity,
     normalize_bbox,
+    resolve_speed,
 )
 from camera_analytics.sdk.base_plugin import BaseAnalyticsPlugin
 
@@ -151,33 +152,15 @@ class RunningDetectionPlugin(BaseAnalyticsPlugin):
                 calibrated_mps = getattr(kin, "smoothed_velocity_mps", None)
                 velocity_bh = getattr(kin, "smoothed_velocity_bh", 0.0) or 0.0
 
-                if self.speed_source == "homography":
-                    if calibrated_mps is None:
-                        if not self._warned_uncalibrated:
-                            logger.warning("[Plugin:%s] speed_source is 'homography' but camera calibration is inactive. No alerts will be emitted.", self.name)
-                            self._warned_uncalibrated = True
-                        continue
-                    active_speed = float(calibrated_mps)
-                    active_unit = "mps"
-                    on_threshold = self.run_speed_mps
-                    speed_source_used = "homography"
-                elif self.speed_source == "body_height":
-                    active_speed = float(velocity_bh)
-                    active_unit = "bh"
-                    on_threshold = self.run_speed_bh_per_s
-                    speed_source_used = "body_height"
-                else:  # auto
-                    if calibrated_mps is not None:
-                        active_speed = float(calibrated_mps)
-                        active_unit = "mps"
-                        on_threshold = self.run_speed_mps
-                        speed_source_used = "homography"
-                    else:
-                        active_speed = float(velocity_bh)
-                        active_unit = "bh"
-                        on_threshold = self.run_speed_bh_per_s
-                        speed_source_used = "body_height"
+                resolved_speed, active_unit, speed_source_used = resolve_speed(kin, self.speed_source)
+                if resolved_speed is None:
+                    if self.speed_source == "homography" and not self._warned_uncalibrated:
+                        logger.warning("[Plugin:%s] speed_source is 'homography' but camera calibration is inactive. No alerts will be emitted.", self.name)
+                        self._warned_uncalibrated = True
+                    continue
 
+                active_speed = resolved_speed
+                on_threshold = self.run_speed_mps if active_unit == "mps" else self.run_speed_bh_per_s
                 off_threshold = on_threshold * self.hysteresis_ratio
                 gp = getattr(kin, "ground_point", (0.0, 0.0))
 

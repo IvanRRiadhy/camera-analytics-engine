@@ -240,9 +240,19 @@ class InferencePipeline:
         calib_dict = (self._camera.metadata or {}).get("calibration") if hasattr(self._camera, "metadata") else None
         calib_cfg = CameraCalibrationConfig.from_dict(calib_dict)
         calibrator = HomographyCalibrator(calib_cfg) if calib_cfg.enabled else None
-        # Gate kinematics: enabled only if any active module requires kinematics or calibration is configured
-        _kinematic_modules = {"running_detection", "queue_detection", "fall_detection", "tailgating_detection", "speed_detection"}
-        needs_kinematics = bool(any(m in _kinematic_modules for m in self._enabled_modules) or calib_cfg.enabled)
+        # Gate kinematics: enabled only if any active module requires kinematics, queue alerts are enabled, or calibration is configured
+        _kinematic_modules = {"running_detection", "fall_detection", "tailgating_detection", "speed_detection"}
+        queue_cfg = ((self._module_settings or {}).get("queue_detection") or {})
+        queue_alerts_on = (
+            "queue_detection" in self._enabled_modules
+            and bool(queue_cfg.get("enabled", True))
+            and bool(queue_cfg.get("enabled_alerts", False))
+        )
+        needs_kinematics = bool(
+            any(m in _kinematic_modules for m in self._enabled_modules)
+            or queue_alerts_on
+            or calib_cfg.enabled
+        )
         self._human_runtime = HumanRuntime(calibrator=calibrator, enable_kinematics=needs_kinematics)
 
         # Centralized ContextBuilder executing shared services ONCE per frame

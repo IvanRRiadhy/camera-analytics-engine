@@ -8,7 +8,38 @@ and normalized bounding box formatting for Group A and downstream analytics plug
 from __future__ import annotations
 
 import datetime
-from typing import Any, Dict, Optional, Sequence
+from typing import Any, Dict, Optional, Sequence, Tuple
+
+
+def resolve_speed(
+    kinematics: Any,
+    speed_source: str = "auto",
+) -> Tuple[Optional[float], str, str]:
+    """Resolve active speed magnitude, unit, and source used from track kinematics.
+
+    Args:
+        kinematics: TrackKinematics instance or object with speed attributes.
+        speed_source: Preferred speed source ('auto', 'homography', or 'body_height').
+
+    Returns:
+        Tuple of (active_speed, active_unit, speed_source_used).
+        If kinematics lacks calibration when 'homography' is explicitly requested,
+        active_speed is None.
+    """
+    calibrated_mps = getattr(kinematics, "smoothed_velocity_mps", None)
+    velocity_bh = getattr(kinematics, "smoothed_velocity_bh", 0.0) or 0.0
+
+    src = str(speed_source).lower()
+    if src == "homography":
+        if calibrated_mps is None:
+            return None, "mps", "homography"
+        return float(calibrated_mps), "mps", "homography"
+    elif src == "body_height":
+        return float(velocity_bh), "bh", "body_height"
+    else:  # auto
+        if calibrated_mps is not None:
+            return float(calibrated_mps), "mps", "homography"
+        return float(velocity_bh), "bh", "body_height"
 
 
 def event_time_utc(context: Any = None) -> str:
