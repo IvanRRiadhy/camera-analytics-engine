@@ -42,6 +42,10 @@ class CommunicationMetrics:
     publisher_errors: int = 0
     retry_count: int = 0
     avg_publish_time_ms: float = 0.0
+    dropped_info_events: Optional[int] = None
+    dropped_warning_events: Optional[int] = None
+    dropped_alert_events: Optional[int] = None
+    dropped_critical_events: Optional[int] = None
 
 
 class CommunicationManager:
@@ -73,8 +77,16 @@ class CommunicationManager:
         self._published_events = 0
         self._failed_events = 0
         self._dropped_events = 0
+        self._dropped_info_events = 0
+        self._dropped_warning_events = 0
+        self._dropped_alert_events = 0
+        self._dropped_critical_events = 0
         self._publisher_errors = 0
         self._publish_times: list[float] = []
+
+        # Alert Drop Priority config and per-rank counts (maintained under queue mutex)
+        self._drop_priority_enabled = False
+        self._rank_counts: dict[int, int] = {0: 0, 1: 0, 2: 0, 3: 0, 4: 0}
 
     @classmethod
     def get_instance(cls, queue_size: int = 10000) -> CommunicationManager:
@@ -122,6 +134,13 @@ class CommunicationManager:
         self._queue_size = comm_cfg.get("queue_size", self._queue_size)
         if self._queue.maxsize != self._queue_size:
             self._queue = queue.Queue(maxsize=self._queue_size)
+
+        # Alert drop priority configuration (strictly enabled boolean only, no max_queue_size mutation)
+        drop_prio_cfg = comm_cfg.get("alert_drop_priority", {})
+        if isinstance(drop_prio_cfg, dict):
+            self._drop_priority_enabled = bool(drop_prio_cfg.get("enabled", False))
+        else:
+            self._drop_priority_enabled = False
 
         # Load routing rules
         routing_rules = comm_cfg.get("routing_rules", [])
@@ -331,6 +350,58 @@ class CommunicationManager:
         enveloped_event = EnvelopedEvent(filtered_dict)
         return enveloped_event, json_payload
 
+    @staticmethod
+    def _extract_severity_name(severity: Any) -> str:
+        """Extract canonical uppercase string from Enum, str-mixin, dict, or object."""
+        if severity is None:
+            return ""
+        if hasattr(severity, "name"):
+            return str(severity.name).strip().upper()
+        if hasattr(severity, "value"):
+            return str(severity.value).strip().upper()
+        return str(severity).strip().upper()
+
+    @classmethod
+    def _get_severity_rank(cls, severity: Any) -> int:
+        """Explicit case-insensitive name-based severity rank.
+
+        DEBUG=0, INFO=1, WARNING=2, ALERT=3, CRITICAL=4 (EMERGENCY/FATAL map to CRITICAL).
+        Unknown values rank as WARNING (2).
+        """
+        s = cls._extract_severity_name(severity)
+        if not s:
+            return 2  # default unknown to WARNING
+
+        # Exact / alias mappings
+        if s == "DEBUG":
+            return 0
+        if s == "INFO":
+            return 1
+        if s == "WARNING" or s == "WARN":
+            return 2
+        if s == "ALERT":
+            return 3
+        if s in ("CRITICAL", "CRIT", "EMERGENCY", "EMERG", "FATAL"):
+            return 4
+
+        return 2  # Unknown values rank as WARNING
+
+    @classmethod
+    def _extract_event_severity(cls, event: Any) -> str:
+        """Extract severity label from event object, dict, or attributes."""
+        if hasattr(event, "severity") and event.severity is not None:
+            return cls._extract_severity_name(event.severity)
+        if isinstance(event, dict):
+            if "severity" in event and event["severity"] is not None:
+                return cls._extract_severity_name(event["severity"])
+            attrs = event.get("attributes", {})
+            if isinstance(attrs, dict) and attrs.get("severity") is not None:
+                return cls._extract_severity_name(attrs["severity"])
+        if hasattr(event, "attributes") and isinstance(event.attributes, dict):
+            if event.attributes.get("severity") is not None:
+                return cls._extract_severity_name(event.attributes["severity"])
+        return "INFO"
+
     def enqueue(self, event: StandardAnalyticsEvent) -> bool:
         """Enqueue an Analytics Event for asynchronous publishing without blocking AI Pipeline."""
         if not self._is_running or self._stop_event.is_set():
@@ -339,39 +410,161 @@ class CommunicationManager:
         with self._metrics_lock:
             self._total_events += 1
 
+        if not self._drop_priority_enabled:
+            # Baseline-restored path: pure put_nowait with FIFO tail-drop
+            try:
+                self._queue.put_nowait(event)
+                return True
+            except queue.Full:
+                with self._metrics_lock:
+                    self._dropped_events += 1
+                logger.warning(
+                    "CommunicationManager Queue FULL (%d/%d). Event '%s' dropped.",
+                    self._queue.qsize(), self._queue_size, getattr(event, "event_type", "UNKNOWN")
+                )
+                return False
+
+        # Alert drop priority enabled path:
+        # Tiers: DEBUG=0, INFO=1, WARNING=2, ALERT=3, CRITICAL=4
+        incoming_sev_str = self._extract_event_severity(event)
+        incoming_rank = self._get_severity_rank(incoming_sev_str)
+
+        # 1. Optimistic non-blocking put_nowait
         try:
             self._queue.put_nowait(event)
+            with self._queue.mutex:
+                self._rank_counts[incoming_rank] = self._rank_counts.get(incoming_rank, 0) + 1
             return True
         except queue.Full:
+            pass
+
+        # 2. Queue full: inspect and mutate strictly under queue.mutex (NO _metrics_lock inside)
+        admitted = False
+        evicted_rank: Optional[int] = None
+        evicted_sev_str: Optional[str] = None
+        dropped_incoming = False
+
+        with self._queue.mutex:
+            q_deque = self._queue.queue
+            maxsize = self._queue.maxsize
+
+            # Race check: queue may have been drained between put_nowait and acquiring mutex
+            if maxsize > 0 and len(q_deque) < maxsize:
+                q_deque.append(event)
+                self._queue.unfinished_tasks += 1
+                self._queue.not_empty.notify()
+                self._rank_counts[incoming_rank] = self._rank_counts.get(incoming_rank, 0) + 1
+                admitted = True
+            else:
+                # Under pressure: evict the oldest queued item with strictly lower rank (lowest rank first)
+                target_idx = None
+                for candidate_rank in range(0, incoming_rank):
+                    if self._rank_counts.get(candidate_rank, 0) > 0:
+                        # Find the oldest item with candidate_rank
+                        for idx, item in enumerate(q_deque):
+                            if self._get_severity_rank(self._extract_event_severity(item)) == candidate_rank:
+                                target_idx = idx
+                                evicted_rank = candidate_rank
+                                break
+                        if target_idx is not None:
+                            break
+
+                if target_idx is not None:
+                    evicted_item = q_deque[target_idx]
+                    evicted_sev_str = self._extract_event_severity(evicted_item)
+                    del q_deque[target_idx]
+                    q_deque.append(event)
+                    # unfinished_tasks stays balanced (1 deleted, 1 appended)
+                    self._queue.not_empty.notify()
+
+                    # Update per-rank counters
+                    self._rank_counts[evicted_rank] = max(0, self._rank_counts.get(evicted_rank, 0) - 1)
+                    self._rank_counts[incoming_rank] = self._rank_counts.get(incoming_rank, 0) + 1
+                    admitted = True
+                else:
+                    # Cannot evict anything (all queued items have >= incoming_rank)
+                    dropped_incoming = True
+
+        # 3. Post-mutex accounting: acquire _metrics_lock AFTER queue mutex is fully released (Prevents ABBA Deadlock)
+        if admitted and evicted_rank is not None:
             with self._metrics_lock:
                 self._dropped_events += 1
+                if evicted_rank <= 1:
+                    self._dropped_info_events += 1
+                elif evicted_rank == 2:
+                    self._dropped_warning_events += 1
+                elif evicted_rank == 3:
+                    self._dropped_alert_events += 1
+                else:
+                    self._dropped_critical_events += 1
+
+            logger.debug(
+                "CommunicationManager Queue FULL: Evicted %s (rank %d) to admit %s (rank %d) (%s).",
+                evicted_sev_str, evicted_rank, incoming_sev_str, incoming_rank, getattr(event, "event_type", "UNKNOWN")
+            )
+            return True
+
+        if admitted:
+            # Admitted without eviction (via race check)
+            return True
+
+        if dropped_incoming:
+            with self._metrics_lock:
+                self._dropped_events += 1
+                if incoming_rank <= 1:
+                    self._dropped_info_events += 1
+                elif incoming_rank == 2:
+                    self._dropped_warning_events += 1
+                elif incoming_rank == 3:
+                    self._dropped_alert_events += 1
+                else:
+                    self._dropped_critical_events += 1
+
             logger.warning(
-                "CommunicationManager Queue FULL (%d/%d). Event '%s' dropped.",
-                self._queue.qsize(), self._queue_size, event.event_type
+                "CommunicationManager Queue FULL (%d/%d). Event '%s' [%s, rank %d] dropped.",
+                self._queue.qsize(), self._queue_size, getattr(event, "event_type", "UNKNOWN"), incoming_sev_str, incoming_rank
             )
             return False
 
+        return False
+
     def get_metrics(self) -> CommunicationMetrics:
         """Retrieve current runtime metrics snapshot."""
+        # Read qsize BEFORE taking _metrics_lock to eliminate ABBA deadlock
+        current_qsize = self._queue.qsize()
+
         with self._metrics_lock:
             avg_time = (sum(self._publish_times) / max(len(self._publish_times), 1)) if self._publish_times else 0.0
             total_retries = sum(p.get_health().get("retry_count", 0) for p in self._publisher_manager.publishers.values())
+
+            # Only populate per-tier drop metrics when drop priority is enabled
+            dropped_info = self._dropped_info_events if self._drop_priority_enabled else None
+            dropped_warning = self._dropped_warning_events if self._drop_priority_enabled else None
+            dropped_alert = self._dropped_alert_events if self._drop_priority_enabled else None
+            dropped_critical = self._dropped_critical_events if self._drop_priority_enabled else None
+
             return CommunicationMetrics(
                 total_events=self._total_events,
                 published_events=self._published_events,
                 failed_events=self._failed_events,
-                queue_size=self._queue.qsize(),
+                queue_size=current_qsize,
                 dropped_events=self._dropped_events,
                 publisher_errors=self._publisher_errors,
                 retry_count=total_retries,
                 avg_publish_time_ms=avg_time,
+                dropped_info_events=dropped_info,
+                dropped_warning_events=dropped_warning,
+                dropped_alert_events=dropped_alert,
+                dropped_critical_events=dropped_critical,
             )
 
     def get_health_status(self) -> dict[str, Any]:
         """Retrieve health status snapshot across all publishers."""
+        # Read qsize without holding any locks
+        current_qsize = self._queue.qsize()
         return {
             "is_running": self._is_running,
-            "queue_size": self._queue.qsize(),
+            "queue_size": current_qsize,
             "max_queue_size": self._queue_size,
             "publishers": self._publisher_manager.get_health_status(),
         }
@@ -412,6 +605,10 @@ class CommunicationManager:
         while not self._stop_event.is_set() or not self._queue.empty():
             try:
                 event = self._queue.get(timeout=0.1)
+                if self._drop_priority_enabled:
+                    sev_rank = self._get_severity_rank(self._extract_event_severity(event))
+                    with self._queue.mutex:
+                        self._rank_counts[sev_rank] = max(0, self._rank_counts.get(sev_rank, 0) - 1)
             except queue.Empty:
                 continue
 
@@ -450,6 +647,10 @@ class CommunicationManager:
         while not self._queue.empty():
             try:
                 event = self._queue.get_nowait()
+                if self._drop_priority_enabled:
+                    sev_rank = self._get_severity_rank(self._extract_event_severity(event))
+                    with self._queue.mutex:
+                        self._rank_counts[sev_rank] = max(0, self._rank_counts.get(sev_rank, 0) - 1)
                 enveloped_event, json_payload = self.process_envelope_and_privacy(event)
                 active_names = list(self._publisher_manager.publishers.keys())
                 target_names = self._router.route(enveloped_event, active_names)
