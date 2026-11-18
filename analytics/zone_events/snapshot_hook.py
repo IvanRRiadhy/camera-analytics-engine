@@ -98,8 +98,7 @@ class TrackCooldownTracker:
         key = (str(plugin_name).lower().strip(), track_id)
         with self._lock:
             entry = self._last_emitted.get(key)
-            last_ts = entry[0] if entry is not None else 0.0
-            if (now - last_ts) >= eff_cooldown:
+            if entry is None or (now - entry[0]) >= eff_cooldown:
                 self._last_emitted[key] = (now, eff_cooldown)
                 if len(self._last_emitted) > 1000:
                     self._last_emitted = {
