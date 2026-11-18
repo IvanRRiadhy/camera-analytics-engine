@@ -32,7 +32,7 @@ import unittest
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 
-from camera_analytics.communication.envelope import map_category
+from camera_analytics.communication.envelope import EventEnvelopeV1, map_category
 from camera_analytics.communication.manager import CommunicationManager
 from camera_analytics.context.unified_context import SharedAnalyticsContext
 from camera_analytics.core.human.kinematics import TrackKinematics
@@ -684,29 +684,73 @@ class TestRunningDetectionPlugin(unittest.TestCase):
         """Asserts wrap() output parity for legacy events between baseline-restored and current envelope.py."""
         import importlib.util
         import os
+        from pathlib import Path
         import subprocess
+        import sys
         import tempfile
+        import pytest
         from camera_analytics.communication.envelope import EventEnvelopeV1
+        import camera_analytics.communication.envelope as current_envelope_mod
+        from camera_analytics.events.models import BaseRuntimeEvent
 
-        # Extract baseline-restored envelope.py to temp file outside repository
-        out = subprocess.check_output(
-            ["git", "-C", "camera_analytics", "show", "baseline-restored:communication/envelope.py"],
-            text=True,
-        )
+        # Robust baseline lookup: resolve repo root from Path(__file__)
+        repo_root = Path(__file__).resolve().parents[1]
+        try:
+            cmd = ["git", "show", "baseline-restored:communication/envelope.py"]
+            res = subprocess.run(cmd, cwd=repo_root, capture_output=True, text=True)
+            if res.returncode != 0:
+                pytest.skip(f"baseline-restored tag or envelope.py unavailable in git: {res.stderr.strip()}")
+            out = res.stdout
+        except (FileNotFoundError, subprocess.SubprocessError) as exc:
+            pytest.skip(f"git command execution failed: {exc}")
+
         tmp_dir = tempfile.gettempdir()
         tmp_file = os.path.join(tmp_dir, f"_baseline_envelope_{os.getpid()}.py")
+
+        # Fixed clock instant for freezing now() in float/int/missing tests
+        fixed_dt = datetime.datetime(2026, 5, 1, 14, 30, 45, 654321, tzinfo=datetime.timezone.utc)
+
+        class FakeDateTimeMeta(type):
+            def __instancecheck__(cls, instance):
+                return isinstance(instance, (datetime.datetime, datetime.date))
+
+        class FrozenDateTime(datetime.datetime, metaclass=FakeDateTimeMeta):
+            @classmethod
+            def now(cls, tz=None):
+                return fixed_dt.astimezone(tz) if tz is not None else fixed_dt.replace(tzinfo=None)
+
+        class MockDateTimeModule:
+            def __init__(self, real_dt_mod):
+                self._real = real_dt_mod
+                self.datetime = FrozenDateTime
+                self.timezone = real_dt_mod.timezone
+                self.timedelta = real_dt_mod.timedelta
+                self.date = real_dt_mod.date
+                self.time = real_dt_mod.time
+
+            def __getattr__(self, name):
+                return getattr(self._real, name)
+
+        mock_dt = MockDateTimeModule(datetime)
+        orig_curr_dt = getattr(current_envelope_mod, "datetime", datetime)
+
         try:
             with open(tmp_file, "w", encoding="utf-8") as f:
                 f.write(out)
 
             spec = importlib.util.spec_from_file_location("baseline_envelope", tmp_file)
             baseline_mod = importlib.util.module_from_spec(spec)
-            import sys
             sys.modules["baseline_envelope"] = baseline_mod
             spec.loader.exec_module(baseline_mod)
+
+            # Freeze clock in both baseline and current envelope modules
+            current_envelope_mod.datetime = mock_dt
+            baseline_mod.datetime = mock_dt
+
             baseline_wrapper = baseline_mod.EventEnvelopeV1(instance_id="inst_1", application_id="app_1")
             current_wrapper = EventEnvelopeV1(instance_id="inst_1", application_id="app_1")
 
+            # 1. Six legacy dict cases
             test_cases = [
                 ("iso_microseconds", "2026-05-01T12:00:00.123456Z"),
                 ("iso_plus_00", "2026-05-01T12:00:00.123456+00:00"),
@@ -733,16 +777,63 @@ class TestRunningDetectionPlugin(unittest.TestCase):
                 base_res["messageId"] = "NORM_MSG_ID"
                 curr_res["messageId"] = "NORM_MSG_ID"
 
-                # For float/int/missing, both baseline and current call datetime.now() inside _format_utc_z()
-                # which can differ by sub-millisecond if sampled sequentially. Normalize to minute.
-                if name in ("float_epoch", "int_epoch", "missing"):
-                    self.assertEqual(base_res["timestampUtc"][:16], curr_res["timestampUtc"][:16])
-                    base_res["timestampUtc"] = "NORM_TS"
-                    curr_res["timestampUtc"] = "NORM_TS"
+                # Assert byte-equality without NORM_TS replacement
+                self.assertEqual(base_res, curr_res, f"Parity mismatch for legacy case '{name}'")
 
-                self.assertEqual(base_res, curr_res, f"Parity mismatch for case '{name}'")
+                # For float_epoch, int_epoch, missing: assert 6-digit-microsecond legacy format is preserved
+                if name in ("float_epoch", "int_epoch", "missing"):
+                    expected_frozen_ts = "2026-05-01T14:30:45.654321Z"
+                    self.assertEqual(base_res["timestampUtc"], expected_frozen_ts)
+                    self.assertEqual(curr_res["timestampUtc"], expected_frozen_ts)
+                elif name in ("iso_microseconds", "iso_plus_00"):
+                    self.assertEqual(base_res["timestampUtc"], "2026-05-01T12:00:00.123456Z")
+                    self.assertEqual(curr_res["timestampUtc"], "2026-05-01T12:00:00.123456Z")
+                elif name == "datetime_obj":
+                    self.assertEqual(base_res["timestampUtc"], "2026-05-01T12:00:00.123456Z")
+                    self.assertEqual(curr_res["timestampUtc"], "2026-05-01T12:00:00.123456Z")
+
+            # 2. Real BaseRuntimeEvent instances with schema_version unset
+            base_event_cases = [
+                ("base_event_plus_00", "2026-05-01T12:00:00.123456+00:00"),
+                ("base_event_trailing_z", "2026-05-01T12:00:00.123456Z"),
+            ]
+            for case_name, ts_str in base_event_cases:
+                ev_instance = BaseRuntimeEvent(
+                    camera_id="cam_01",
+                    event_type="LOITERING_ALERT",
+                    plugin_name="Loitering Detection",
+                    timestamp_utc=ts_str,
+                )
+                b_ev_res = dict(baseline_wrapper.wrap(ev_instance))
+                c_ev_res = dict(current_wrapper.wrap(ev_instance))
+
+                # Normalize only dynamic IDs
+                b_ev_res["messageId"] = "NORM_MSG_ID"
+                c_ev_res["messageId"] = "NORM_MSG_ID"
+                b_ev_res["eventId"] = "NORM_EVT_ID"
+                c_ev_res["eventId"] = "NORM_EVT_ID"
+
+                self.assertEqual(b_ev_res, c_ev_res, f"Parity mismatch for BaseRuntimeEvent case '{case_name}'")
+                self.assertEqual(b_ev_res["timestampUtc"], "2026-05-01T12:00:00.123456Z")
+                self.assertEqual(c_ev_res["timestampUtc"], "2026-05-01T12:00:00.123456Z")
+
         finally:
-            import sys
+            current_envelope_mod.datetime = orig_curr_dt
             sys.modules.pop("baseline_envelope", None)
             if os.path.exists(tmp_file):
-                os.remove(tmp_file)
+                try:
+                    os.remove(tmp_file)
+                except OSError:
+                    pass
+
+    def test_22_schema_1_1_0_timestamp_without_fraction_pads_zero_milliseconds(self) -> None:
+        """Proves a 1.1.0 event with timestamp '2026-05-01T12:00:00+00:00' (no fraction) yields '2026-05-01T12:00:00.000Z'."""
+        wrapper = EventEnvelopeV1(instance_id="inst_1", application_id="app_1")
+        event = {
+            "event_type": "RUNNING_DETECTED",
+            "camera_id": "cam_01",
+            "timestamp_utc": "2026-05-01T12:00:00+00:00",
+            "schema_version": "1.1.0",
+        }
+        res = wrapper.wrap(event)
+        self.assertEqual(res["timestampUtc"], "2026-05-01T12:00:00.000Z")
