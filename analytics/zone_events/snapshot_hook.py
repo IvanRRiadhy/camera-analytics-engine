@@ -275,6 +275,12 @@ class EventSnapshotHook:
             if not self.is_event_type_enabled(evt_type):
                 continue
 
+            # Skip snapshot when alert lifecycle is "cleared"
+            if hasattr(evt, "attributes") and isinstance(evt.attributes, dict):
+                alert_dict = evt.attributes.get("alert")
+                if isinstance(alert_dict, dict) and alert_dict.get("lifecycle") == "cleared":
+                    continue
+
             plugin_name = getattr(evt, "plugin_name", "unknown")
             track_id = getattr(evt, "track_id", None)
 
@@ -355,7 +361,7 @@ class EventSnapshotHook:
                         frame_source, (max_w, target_h), interpolation=cv2.INTER_AREA
                     )
                 else:
-                    full_frame_to_write = frame_source
+                    full_frame_to_write = frame_source.copy()
 
                 ok = self._writer.enqueue_task(
                     frame=full_frame_to_write,
@@ -399,3 +405,11 @@ class EventSnapshotHook:
                         evt.attributes["snapshot_crop_path"] = crop_rel_str
                     elif hasattr(evt, "attributes"):
                         setattr(evt, "attributes", {"snapshot_crop_path": crop_rel_str})
+
+                # Attach snapshotRef to alert.evidence if an alert block is present
+                if hasattr(evt, "attributes") and isinstance(evt.attributes, dict):
+                    alert_dict = evt.attributes.get("alert")
+                    if isinstance(alert_dict, dict):
+                        evidence_dict = alert_dict.setdefault("evidence", {})
+                        if isinstance(evidence_dict, dict):
+                            evidence_dict["snapshotRef"] = evt.snapshot_path
