@@ -7,7 +7,32 @@ and normalized bounding box formatting for Group A and downstream analytics plug
 
 from __future__ import annotations
 
+import datetime
 from typing import Any, Dict, Optional, Sequence
+
+
+def event_time_utc(context: Any = None) -> str:
+    """Format frame event timestamp as an ISO-8601 UTC string with 3-digit milliseconds and trailing 'Z'.
+
+    Rule:
+        If context is provided and context.timestamp_utc is a numeric value >= 946684800.0
+        (corresponding to Jan 1, 2000 UTC, covering live RTSP epoch timestamps or file replay
+        configured with an epoch base_timestamp), use context.timestamp_utc.
+        Otherwise (e.g. file replay presentation timestamps starting at 0, missing context, or
+        None), fall back to wall-clock time now (UTC). Truncates fractional seconds to 3 digits.
+
+    Args:
+        context: SharedAnalyticsContext or any context object with timestamp_utc attribute.
+
+    Returns:
+        ISO-8601 UTC timestamp string, formatted as 'YYYY-MM-DDTHH:MM:SS.mmmZ'.
+    """
+    ts_val = getattr(context, "timestamp_utc", None) if context is not None else None
+    if isinstance(ts_val, (int, float)) and ts_val >= 946684800.0:
+        dt = datetime.datetime.fromtimestamp(float(ts_val), tz=datetime.timezone.utc)
+    else:
+        dt = datetime.datetime.now(datetime.timezone.utc)
+    return dt.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
 
 def extract_person_identity(

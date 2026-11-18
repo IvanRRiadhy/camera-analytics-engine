@@ -24,7 +24,9 @@ Tests:
 
 from __future__ import annotations
 
+import datetime
 import json
+import re
 import time
 import unittest
 from types import SimpleNamespace
@@ -103,23 +105,35 @@ class TestRunningDetectionPlugin(unittest.TestCase):
         self.plugin.start()
 
     def test_01_disabled_plugin_emits_no_events_and_publishes_no_snapshot(self) -> None:
-        """Disabled plugin must return empty events and publish no snapshot state."""
+        """Disabled plugin must return empty events and publish no snapshot state, even with active running tracks."""
+        import copy
+        disabled_cfg = copy.deepcopy(self.default_cfg)
+        disabled_cfg["running_detection"]["enabled"] = False
+
         plugin = RunningDetectionPlugin()
-        cfg = {"running_detection": {"enabled": False}}
-        plugin.initialize(PluginContext(pipeline_id="p1", camera_id="c1", config=cfg))
+        plugin.initialize(PluginContext(pipeline_id="p1", camera_id="cam_01", config=disabled_cfg))
         plugin.start()
 
         repo = PluginStateRepository()
-        kin = make_kinematics(track_id=1, smoothed_velocity_mps=4.0)
-        ctx = SharedAnalyticsContext(
-            camera_id="c1",
+        kin = make_kinematics(track_id=1, smoothed_velocity_mps=3.5)
+        # Use exact same track and duration sequence as enabled test_04
+        ctx1 = SharedAnalyticsContext(
+            camera_id="cam_01",
             timestamp_utc=100.0,
-            tracks=[{"track_id": 1, "bbox": [50, 50, 150, 200], "confidence": 0.95}],
+            tracks=[{"track_id": 1, "bbox": [100, 100, 300, 400], "confidence": 0.95}],
             track_kinematics={1: kin},
             plugin_repository=repo,
         )
+        plugin.process(ctx1)
 
-        evts = plugin.process(ctx)
+        ctx2 = SharedAnalyticsContext(
+            camera_id="cam_01",
+            timestamp_utc=101.5,
+            tracks=[{"track_id": 1, "bbox": [100, 100, 300, 400], "confidence": 0.95}],
+            track_kinematics={1: kin},
+            plugin_repository=repo,
+        )
+        evts = plugin.process(ctx2)
         self.assertEqual(len(evts), 0)
         self.assertIsNone(repo.get_state("running", object))
 
@@ -561,25 +575,38 @@ class TestRunningDetectionPlugin(unittest.TestCase):
 
     def test_19_running_detection_disabled_behavior_and_kinematics_gating(self) -> None:
         """Verifies disabled plugin produces no events, publishes no state, snapshot omits running key, and kinematics is gated."""
+        import copy
         from camera_analytics.adapters.bridge.inference_pipeline import InferencePipeline
         from camera_analytics.models.camera import Camera
 
         # 1. Plugin disabled (enabled=False) -> no events emitted and no state published to repo
+        disabled_cfg = copy.deepcopy(self.default_cfg)
+        disabled_cfg["running_detection"]["enabled"] = False
+
         disabled_plugin = RunningDetectionPlugin()
-        disabled_plugin.initialize(PluginContext(pipeline_id="p1", camera_id="cam_01", config={"enabled": False}))
+        disabled_plugin.initialize(PluginContext(pipeline_id="p1", camera_id="cam_01", config=disabled_cfg))
         disabled_plugin.start()
 
         repo = PluginStateRepository()
-        kin = make_kinematics(track_id=1, smoothed_velocity_mps=4.5)
-        ctx = SharedAnalyticsContext(
+        kin = make_kinematics(track_id=1, smoothed_velocity_mps=3.5)
+        # Use exact same track and duration sequence as enabled test_04
+        ctx1 = SharedAnalyticsContext(
             camera_id="cam_01",
             timestamp_utc=100.0,
-            tracks=[{"track_id": 1, "bbox": [100, 100, 300, 400]}],
+            tracks=[{"track_id": 1, "bbox": [100, 100, 300, 400], "confidence": 0.95}],
             track_kinematics={1: kin},
             plugin_repository=repo,
         )
+        disabled_plugin.process(ctx1)
 
-        events = disabled_plugin.process(ctx)
+        ctx2 = SharedAnalyticsContext(
+            camera_id="cam_01",
+            timestamp_utc=101.5,
+            tracks=[{"track_id": 1, "bbox": [100, 100, 300, 400], "confidence": 0.95}],
+            track_kinematics={1: kin},
+            plugin_repository=repo,
+        )
+        events = disabled_plugin.process(ctx2)
         self.assertEqual(len(events), 0)
         self.assertIsNone(repo.get_state("running"))
 
@@ -613,3 +640,109 @@ class TestRunningDetectionPlugin(unittest.TestCase):
             enabled_modules=["running_detection"],
         )
         self.assertTrue(pipe_with_run._human_runtime.enable_kinematics)
+
+    def test_20_wire_timestamp_utc_iso_3_digit_ms_and_epoch_pts_rules(self) -> None:
+        """Tests wire timestamp formatting: 3-digit ms trailing Z regex, live epoch exactness, and small PTS fallback."""
+        ts_pattern = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$")
+        cm = CommunicationManager.get_instance()
+
+        # A. Wire timestampUtc matches regex for RUNNING_DETECTED through real CommunicationManager
+        kin = make_kinematics(track_id=1, smoothed_velocity_mps=3.5)
+        self.plugin.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=1700000000.0, tracks=[{"track_id": 1, "bbox": [100, 100, 300, 400]}], track_kinematics={1: kin}))
+        evts = self.plugin.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=1700000001.5, tracks=[{"track_id": 1, "bbox": [100, 100, 300, 400]}], track_kinematics={1: kin}))
+        self.assertEqual(len(evts), 1)
+        _, json_payload = cm.process_envelope_and_privacy(evts[0])
+        wire_dict = json.loads(json_payload)
+        self.assertTrue(ts_pattern.match(wire_dict["timestampUtc"]), f"timestampUtc '{wire_dict['timestampUtc']}' does not match regex")
+
+        # B. Live epoch (>= 946684800.0) -> that exact instant formatted with 3-digit ms
+        # 1700000001.123456 -> 2023-11-14T22:13:21.123Z
+        plugin_epoch = RunningDetectionPlugin()
+        plugin_epoch.initialize(PluginContext(pipeline_id="p_epoch", camera_id="cam_01", config=self.default_cfg))
+        plugin_epoch.start()
+        plugin_epoch.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=1700000000.0, tracks=[{"track_id": 1, "bbox": [100, 100, 300, 400]}], track_kinematics={1: kin}))
+        evts_epoch = plugin_epoch.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=1700000001.123456, tracks=[{"track_id": 1, "bbox": [100, 100, 300, 400]}], track_kinematics={1: kin}))
+        self.assertEqual(len(evts_epoch), 1)
+        _, payload_epoch = cm.process_envelope_and_privacy(evts_epoch[0])
+        wire_epoch = json.loads(payload_epoch)
+        self.assertEqual(wire_epoch["timestampUtc"], "2023-11-14T22:13:21.123Z")
+
+        # C. Small PTS (e.g. 12.5) -> falls back to wall clock now, year >= 2026, valid regex
+        plugin_pts = RunningDetectionPlugin()
+        plugin_pts.initialize(PluginContext(pipeline_id="p_pts", camera_id="cam_01", config=self.default_cfg))
+        plugin_pts.start()
+        plugin_pts.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=11.0, tracks=[{"track_id": 1, "bbox": [100, 100, 300, 400]}], track_kinematics={1: kin}))
+        evts_pts = plugin_pts.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=12.5, tracks=[{"track_id": 1, "bbox": [100, 100, 300, 400]}], track_kinematics={1: kin}))
+        self.assertEqual(len(evts_pts), 1)
+        _, payload_pts = cm.process_envelope_and_privacy(evts_pts[0])
+        wire_pts = json.loads(payload_pts)
+        self.assertTrue(ts_pattern.match(wire_pts["timestampUtc"]))
+        year = int(wire_pts["timestampUtc"][:4])
+        self.assertGreaterEqual(year, 2026)
+
+    def test_21_legacy_envelope_timestamp_parity_with_baseline_restored(self) -> None:
+        """Asserts wrap() output parity for legacy events between baseline-restored and current envelope.py."""
+        import importlib.util
+        import os
+        import subprocess
+        import tempfile
+        from camera_analytics.communication.envelope import EventEnvelopeV1
+
+        # Extract baseline-restored envelope.py to temp file outside repository
+        out = subprocess.check_output(
+            ["git", "-C", "camera_analytics", "show", "baseline-restored:communication/envelope.py"],
+            text=True,
+        )
+        tmp_dir = tempfile.gettempdir()
+        tmp_file = os.path.join(tmp_dir, f"_baseline_envelope_{os.getpid()}.py")
+        try:
+            with open(tmp_file, "w", encoding="utf-8") as f:
+                f.write(out)
+
+            spec = importlib.util.spec_from_file_location("baseline_envelope", tmp_file)
+            baseline_mod = importlib.util.module_from_spec(spec)
+            import sys
+            sys.modules["baseline_envelope"] = baseline_mod
+            spec.loader.exec_module(baseline_mod)
+            baseline_wrapper = baseline_mod.EventEnvelopeV1(instance_id="inst_1", application_id="app_1")
+            current_wrapper = EventEnvelopeV1(instance_id="inst_1", application_id="app_1")
+
+            test_cases = [
+                ("iso_microseconds", "2026-05-01T12:00:00.123456Z"),
+                ("iso_plus_00", "2026-05-01T12:00:00.123456+00:00"),
+                ("datetime_obj", datetime.datetime(2026, 5, 1, 12, 0, 0, 123456, tzinfo=datetime.timezone.utc)),
+                ("float_epoch", 1700000000.5),
+                ("int_epoch", 1700000000),
+                ("missing", None),
+            ]
+
+            for name, ts_val in test_cases:
+                legacy_event = {
+                    "event_type": "LOITERING_ALERT",
+                    "camera_id": "cam_01",
+                    "timestamp_utc": ts_val,
+                    "confidence": 0.9,
+                }
+                if ts_val is None:
+                    del legacy_event["timestamp_utc"]
+
+                base_res = dict(baseline_wrapper.wrap(legacy_event))
+                curr_res = dict(current_wrapper.wrap(legacy_event))
+
+                # Normalize dynamic messageId
+                base_res["messageId"] = "NORM_MSG_ID"
+                curr_res["messageId"] = "NORM_MSG_ID"
+
+                # For float/int/missing, both baseline and current call datetime.now() inside _format_utc_z()
+                # which can differ by sub-millisecond if sampled sequentially. Normalize to minute.
+                if name in ("float_epoch", "int_epoch", "missing"):
+                    self.assertEqual(base_res["timestampUtc"][:16], curr_res["timestampUtc"][:16])
+                    base_res["timestampUtc"] = "NORM_TS"
+                    curr_res["timestampUtc"] = "NORM_TS"
+
+                self.assertEqual(base_res, curr_res, f"Parity mismatch for case '{name}'")
+        finally:
+            import sys
+            sys.modules.pop("baseline_envelope", None)
+            if os.path.exists(tmp_file):
+                os.remove(tmp_file)

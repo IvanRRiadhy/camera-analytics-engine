@@ -18,7 +18,11 @@ from camera_analytics.events.alert_lifecycle import AlertLifecycleHelper
 from camera_analytics.events.models import BaseRuntimeEvent
 from camera_analytics.models.zone import is_in_exclusion
 from camera_analytics.plugins.framework.context import PluginContext
-from camera_analytics.plugins.framework.helpers import extract_person_identity, normalize_bbox
+from camera_analytics.plugins.framework.helpers import (
+    event_time_utc,
+    extract_person_identity,
+    normalize_bbox,
+)
 from camera_analytics.sdk.base_plugin import BaseAnalyticsPlugin
 
 logger = logging.getLogger(__name__)
@@ -60,7 +64,10 @@ class RunningDetectionPlugin(BaseAnalyticsPlugin):
         """Initialize plugin configuration and lifecycle helper."""
         super().initialize(context)
         mod_settings = context.config if isinstance(context.config, dict) else {}
-        run_cfg = mod_settings.get("running_detection", {})
+        if "running_detection" in mod_settings and isinstance(mod_settings["running_detection"], dict):
+            run_cfg = mod_settings["running_detection"]
+        else:
+            run_cfg = mod_settings
 
         if isinstance(run_cfg, dict):
             self.enabled = bool(run_cfg.get("enabled", False))
@@ -323,6 +330,7 @@ class RunningDetectionPlugin(BaseAnalyticsPlugin):
                             )
                             # Set schema_version on event instance so Envelope v1 wraps as schemaVersion 1.1.0
                             setattr(event, "schema_version", "1.1.0")
+                            setattr(event, "timestamp_utc", event_time_utc(context))
                             events.append(event)
 
             # Evict disappeared tracks & reset helper state without emitting cleared events

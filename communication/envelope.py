@@ -290,17 +290,45 @@ class EventEnvelopeV1:
             or base_dict.get("timestamp")
             or getattr(event, "timestamp_utc", getattr(event, "timestampUtc", None))
         )
-        if isinstance(ts_raw, str):
-            if ts_raw.endswith("+00:00"):
-                ts_utc = ts_raw[:-6] + "Z"
-            elif not ts_raw.endswith("Z"):
-                ts_utc = ts_raw + "Z"
+        if effective_schema_version == "1.1.0":
+            if isinstance(ts_raw, (int, float)):
+                if ts_raw >= 946684800.0:
+                    dt = datetime.datetime.fromtimestamp(float(ts_raw), tz=datetime.timezone.utc)
+                else:
+                    dt = datetime.datetime.now(datetime.timezone.utc)
+                ts_utc = dt.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+            elif isinstance(ts_raw, datetime.datetime):
+                if ts_raw.tzinfo is None:
+                    dt = ts_raw.replace(tzinfo=datetime.timezone.utc)
+                else:
+                    dt = ts_raw.astimezone(datetime.timezone.utc)
+                ts_utc = dt.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+            elif isinstance(ts_raw, str):
+                s = ts_raw.strip()
+                if s.endswith("+00:00"):
+                    s = s[:-6] + "Z"
+                elif not s.endswith("Z"):
+                    s = s + "Z"
+                if "." in s:
+                    base_part, rest = s[:-1].split(".", 1)
+                    ts_utc = f"{base_part}.{(rest + '000')[:3]}Z"
+                else:
+                    ts_utc = f"{s[:-1]}.000Z"
             else:
-                ts_utc = ts_raw
-        elif isinstance(ts_raw, datetime.datetime):
-            ts_utc = _format_utc_z(ts_raw)
+                dt = datetime.datetime.now(datetime.timezone.utc)
+                ts_utc = dt.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
         else:
-            ts_utc = _format_utc_z()
+            if isinstance(ts_raw, str):
+                if ts_raw.endswith("+00:00"):
+                    ts_utc = ts_raw[:-6] + "Z"
+                elif not ts_raw.endswith("Z"):
+                    ts_utc = ts_raw + "Z"
+                else:
+                    ts_utc = ts_raw
+            elif isinstance(ts_raw, datetime.datetime):
+                ts_utc = _format_utc_z(ts_raw)
+            else:
+                ts_utc = _format_utc_z()
 
         # Build envelope dictionary in CamelCase
         enveloped = CamelCaseDict({
