@@ -41,6 +41,8 @@ EVENT_TYPE_ALIAS_MAP: Dict[str, str] = {
     "crowd": "CROWD_ALERT",
     "crowd_alert": "CROWD_ALERT",
     "crowd_detection": "CROWD_ALERT",
+    "running": "RUNNING_DETECTED",
+    "running_detection": "RUNNING_DETECTED",
 }
 
 

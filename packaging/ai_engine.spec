@@ -41,6 +41,7 @@ hiddenimports = [
     'paho.mqtt',
     'paho.mqtt.client',
     'camera_analytics.plugins.loitering_detection.plugin',
+    'camera_analytics.plugins.running_detection.plugin',
     'camera_analytics.plugins.people_counting.plugin',
     'camera_analytics.plugins.zone_occupancy.plugin',
     'camera_analytics.plugins.crowd_detection.plugin',

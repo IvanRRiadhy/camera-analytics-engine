@@ -1,0 +1,19 @@
+{
+  "plugin_id": "running_detection",
+  "name": "Running Detection",
+  "version": "1.0.0",
+  "sdk_version": "1.0.0",
+  "entry_point": "camera_analytics.plugins.running_detection.plugin.RunningDetectionPlugin",
+  "author": "Enterprise Analytics Team",
+  "description": "Monitors person kinematics, evaluating sustained velocity against speed thresholds, emitting RUNNING_DETECTED events.",
+  "capabilities": [
+    "TRACKING",
+    "KINEMATICS",
+    "SPATIAL"
+  ],
+  "execution_policy": {
+    "execution_mode": "EVERY_FRAME",
+    "interval": 1
+  },
+  "priority": 18
+}
