@@ -14,9 +14,9 @@ Verifies:
 3. Independent cooldowns per track_id / key.
 4. clear_alert evicts tracker state, enabling immediate re-raise within cooldown period.
 5. Real plugin PTS regression starting at frame timestamp t=0:
-   - FallDetectionPlugin (direct lying, bbox-only)
-   - QueueDetectionPlugin (alerts on, wait exceeded)
-   - RunningDetectionPlugin (sustained speed)
+   - 5a: FallDetectionPlugin (direct lying, bbox-only)
+   - 5b: QueueDetectionPlugin (alerts on, wait exceeded)
+   - 5c: RunningDetectionPlugin (sustained speed)
    All three raise their first alert at their natural threshold time rather than
    being delayed until t >= cooldown.
 """
@@ -230,23 +230,19 @@ class TestAlertLifecycleCooldown(unittest.TestCase):
         self.assertEqual(r2["lifecycle"], AlertLifecycle.RAISED.value)
         self.assertNotEqual(r2["alertId"], first_alert_id, "Re-raised episode must receive a fresh alertId")
 
-    def test_05_pts_regression_all_three_plugins(self) -> None:
-        """5. PTS regression for Fall, Queue, Running plugins starting at timestamp t=0.0.
+    def test_05a_fall_pts_regression(self) -> None:
+        """5a. Fall Detection PTS regression: direct lying bbox-only starting at t=0.0.
 
-        Verifies that with default cooldowns, the first alert is raised at its natural
-        trigger time (t < cooldown) and is not swallowed or delayed until t >= cooldown.
+        With cooldown_seconds=30.0, the first FALL_DETECTED alert must raise at its natural
+        confirmation time (t=1.1s) and not be swallowed or delayed until t >= 30.0s.
         """
-        # =====================================================================
-        # 5a. Fall Detection Plugin: direct lying, bbox-only
-        # =====================================================================
         fall_plugin = FallDetectionPlugin()
         fall_cfg = {
             "fall_detection": {
                 "enabled": True,
                 "enabled_alerts": True,
                 "lying_direct_confirm_seconds": 1.0,
-                "min_consecutive_frames": 2,
-                "cooldown_seconds": 30.0,  # 30s default
+                "cooldown_seconds": 30.0,
             }
         }
         fall_plugin.initialize(PluginContext("pipe_pts", "cam_pts", config=fall_cfg))
@@ -277,9 +273,12 @@ class TestAlertLifecycleCooldown(unittest.TestCase):
         self.assertEqual(evts_f2[0].event_type, "FALL_DETECTED")
         self.assertEqual(evts_f2[0].attributes["alert"]["lifecycle"], "raised")
 
-        # =====================================================================
-        # 5b. Queue Detection Plugin: stationary track, wait exceeded
-        # =====================================================================
+    def test_05b_queue_pts_regression(self) -> None:
+        """5b. Queue Detection PTS regression: stationary track starting at t=0.0.
+
+        With cooldown_seconds=30.0, the first QUEUE_ALERT alert must raise at its natural
+        time (t=0.6s) and not be swallowed or delayed until t >= 30.0s.
+        """
         queue_plugin = QueueDetectionPlugin()
         queue_cfg = {
             "queue_detection": {
@@ -289,7 +288,7 @@ class TestAlertLifecycleCooldown(unittest.TestCase):
                 "max_queue_length": 0,  # 1 member triggers length_exceeded
                 "max_wait_seconds": 1.5,
                 "min_stationary_seconds": 0.5,
-                "cooldown_ms": 30000,  # 30s default
+                "cooldown_seconds": 30.0,
             }
         }
         queue_plugin.initialize(PluginContext("pipe_pts", "cam_pts", config=queue_cfg))
@@ -343,18 +342,20 @@ class TestAlertLifecycleCooldown(unittest.TestCase):
         self.assertEqual(evts_q1[0].event_type, "QUEUE_ALERT")
         self.assertEqual(evts_q1[0].attributes["alert"]["lifecycle"], "raised")
 
-        # =====================================================================
-        # 5c. Running Detection Plugin: sustained speed
-        # =====================================================================
+    def test_05c_running_pts_regression(self) -> None:
+        """5c. Running Detection PTS regression: sustained speed starting at t=0.0.
+
+        With cooldown_seconds=10.0, the first RUNNING_DETECTED alert must raise at its natural
+        time (t=1.2s) and not be swallowed or delayed until t >= 10.0s.
+        """
         running_plugin = RunningDetectionPlugin()
         running_cfg = {
             "running_detection": {
                 "enabled": True,
-                "min_running_duration": 1.0,
-                "speed_threshold": 2.5,
-                "speed_unit": "mps",
-                "min_track_age_s": 0.5,
-                "cooldown_ms": 15000,  # 15s default
+                "run_speed_mps": 2.5,
+                "min_duration_seconds": 1.0,
+                "min_track_age_seconds": 0.5,
+                "cooldown_seconds": 10.0,
             }
         }
         running_plugin.initialize(PluginContext("pipe_pts", "cam_pts", config=running_cfg))
@@ -390,7 +391,7 @@ class TestAlertLifecycleCooldown(unittest.TestCase):
         self.assertEqual(len(evts_r1), 0)
 
         # Frame 2 at t=1.2: duration 1.2s >= 1.0s
-        # NATURAL TRIGGER TIME: t=1.2s (< 15.0s cooldown)
+        # NATURAL TRIGGER TIME: t=1.2s (< 10.0s cooldown)
         evts_r2 = running_plugin.process(
             SharedAnalyticsContext(
                 camera_id="cam_pts",
