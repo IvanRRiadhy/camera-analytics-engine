@@ -465,7 +465,6 @@ class InferencePipeline:
                             ground_point=gp,
                             polygon=poly,
                             bbox_height=bb_h,
-                            zone=zone_obj,
                         )
 
             # Prune vanished tracks
