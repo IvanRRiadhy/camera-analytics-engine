@@ -657,6 +657,35 @@ class InferencePipeline:
         # 3. Publish events to CommunicationManager if generated
         events_emitted = len(plugin_events)
         for evt in plugin_events:
+            try:
+                schema_ver = getattr(evt, "schema_version", None)
+                if schema_ver is None and hasattr(evt, "attributes") and isinstance(evt.attributes, dict):
+                    schema_ver = evt.attributes.get("schema_version")
+                if schema_ver == "1.1.0":
+                    evt_type = getattr(evt, "event_type", "-") or "-"
+                    cam_id = getattr(evt, "camera_id", "-") or "-"
+                    track_val = getattr(evt, "track_id", None)
+                    track_str = str(track_val) if track_val is not None else "-"
+                    zone_val = getattr(evt, "zone_id", None)
+                    zone_str = str(zone_val) if zone_val else "-"
+                    sev_val = getattr(evt, "severity", None)
+                    sev_str = str(sev_val) if sev_val else "-"
+                    attrs = getattr(evt, "attributes", None)
+                    alert_block = attrs.get("alert") if isinstance(attrs, dict) else None
+                    lifecycle_val = alert_block.get("lifecycle") if isinstance(alert_block, dict) else None
+                    lifecycle_str = str(lifecycle_val) if lifecycle_val else "-"
+                    logger.info(
+                        "[ALERT] %s cam=%s track=%s zone=%s severity=%s lifecycle=%s",
+                        evt_type,
+                        cam_id,
+                        track_str,
+                        zone_str,
+                        sev_str,
+                        lifecycle_str,
+                    )
+            except Exception:
+                pass
+
             if hasattr(self._comm_manager, "enqueue"):
                 self._comm_manager.enqueue(evt)
 
