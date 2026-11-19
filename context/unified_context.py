@@ -56,6 +56,8 @@ class SharedAnalyticsContext:
     metadata: dict[str, Any] = field(default_factory=dict)
     telemetry: dict[str, Any] = field(default_factory=dict)
     configuration: dict[str, Any] = field(default_factory=dict)
+    object_detections: Optional[list] = None
+    object_detections_timestamp_utc: Optional[float] = None
 
     @property
     def active_person_count(self) -> int:

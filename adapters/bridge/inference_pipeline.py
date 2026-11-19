@@ -16,6 +16,11 @@ from pathlib import Path
 from typing import Any, Optional
 
 from camera_analytics.adapters.detection.yolo_pose_adapter import YOLOPoseAdapter
+from camera_analytics.adapters.bridge.object_detection_worker import ObjectDetectionWorker
+from camera_analytics.adapters.detection.yolo_object_adapter import (
+    COCO_NAME_TO_ID,
+    YOLOObjectDetectorAdapter,
+)
 from camera_analytics.adapters.tracking.botsort_adapter import BoTSORTAdapter
 from camera_analytics.bootstrap.resource_manager import RuntimeResourceManager
 from camera_analytics.communication.manager import CommunicationManager
@@ -60,6 +65,7 @@ class InferencePipeline:
         aggregator: Any = None,
         module_settings: Optional[dict[str, Any]] = None,
         engine_id: Optional[str] = None,
+        object_detection_worker: Optional[ObjectDetectionWorker] = None,
     ) -> None:
         self._camera = camera
         self._gpu_id = gpu_id
@@ -269,8 +275,139 @@ class InferencePipeline:
         self._plugin_manager = PluginManager(pipeline_id=pipeline_id)
         self._is_initialized = False
 
+        # Secondary Object Detection Worker (abandoned_object_detection)
+        self._object_detection_worker: Optional[ObjectDetectionWorker] = None
+        ab_cfg = (self._module_settings or {}).get("abandoned_object_detection") or {}
+        is_abandoned_enabled = (
+            "abandoned_object_detection" in self._enabled_modules
+            and bool(ab_cfg.get("enabled", False))
+            and bool(ab_cfg.get("enabled_alerts", False))
+        )
+        if is_abandoned_enabled:
+            self._object_detection_worker = (
+                object_detection_worker or self._create_object_detection_worker(ab_cfg)
+            )
+
         # Provenance audit logging timer
         self._last_provenance_log_time = 0.0
+
+    def _create_object_detection_worker(self, ab_cfg: dict) -> Optional[ObjectDetectionWorker]:
+        """Instantiate background ObjectDetectionWorker with yolo_object_adapter."""
+        # 1. CPU Guard: secondary detector competing on CPU
+        pose_device = getattr(self._detector, "device", None)
+        allow_cpu = bool(ab_cfg.get("allow_cpu_detector", False))
+        if str(pose_device).lower() == "cpu" and not allow_cpu:
+            logger.warning(
+                "Secondary object detector disabled: pose detector device is 'cpu' and allow_cpu_detector is False; "
+                "secondary detector would compete with pose on CPU"
+            )
+            return None
+
+        # 2. Config parsing with fallbacks to defaults and warnings
+        interval_raw = ab_cfg.get("detector_interval_seconds")
+        if interval_raw is not None:
+            try:
+                val = float(interval_raw)
+                interval_s = max(0.2, min(10.0, val))
+            except (ValueError, TypeError) as ex:
+                logger.warning(
+                    "Invalid detector_interval_seconds '%s' (%s); falling back to default 1.0s",
+                    interval_raw,
+                    ex,
+                )
+                interval_s = 1.0
+        else:
+            interval_s = 1.0
+
+        conf_raw = ab_cfg.get("detector_confidence")
+        if conf_raw is not None:
+            try:
+                conf_thresh = float(conf_raw)
+            except (ValueError, TypeError) as ex:
+                logger.warning(
+                    "Invalid detector_confidence '%s' (%s); falling back to default 0.40",
+                    conf_raw,
+                    ex,
+                )
+                conf_thresh = 0.40
+        else:
+            conf_thresh = 0.40
+
+        raw_classes = ab_cfg.get("target_classes")
+        if raw_classes is None:
+            raw_classes = ["backpack", "handbag", "suitcase"]
+        elif isinstance(raw_classes, str):
+            raw_classes = [c.strip() for c in raw_classes.split(",") if c.strip()]
+        elif not isinstance(raw_classes, (list, tuple, set)):
+            logger.warning(
+                "Invalid target_classes type '%s'; falling back to default classes",
+                type(raw_classes).__name__,
+            )
+            raw_classes = ["backpack", "handbag", "suitcase"]
+
+        target_ids: set[int] = set()
+        for c_name in raw_classes:
+            clean_name = str(c_name).strip().lower()
+            if clean_name in COCO_NAME_TO_ID:
+                target_ids.add(COCO_NAME_TO_ID[clean_name])
+            else:
+                logger.warning("Unknown target class '%s' ignored for object detection", clean_name)
+
+        if not target_ids:
+            logger.warning("No valid target classes configured for object detection; worker will not be started.")
+            return None
+
+        # Weights resolution order:
+        # 1. detector_weights_path (if set and exists)
+        # 2. absolute detector_weights (if absolute and exists)
+        # 3. rm.resolve_model_path(weights_name) (if exists)
+        # 4. rm.resolve(Path("AI") / p_direct.name) (if exists)
+        weights_name = str(ab_cfg.get("detector_weights", "yolo26s.pt")).strip()
+        weights_path_str = ab_cfg.get("detector_weights_path")
+
+        resolved_weights: Optional[Path] = None
+        if weights_path_str:
+            p_custom = Path(weights_path_str)
+            if p_custom.exists():
+                resolved_weights = p_custom
+
+        if resolved_weights is None:
+            rm = RuntimeResourceManager.get_instance()
+            p_direct = Path(weights_name)
+            if p_direct.is_absolute() and p_direct.exists():
+                resolved_weights = p_direct
+            else:
+                p_rm = rm.resolve_model_path(weights_name)
+                if p_rm.exists():
+                    resolved_weights = p_rm
+                else:
+                    p_ai = rm.resolve(Path("AI") / p_direct.name)
+                    if p_ai.exists():
+                        resolved_weights = p_ai
+                    else:
+                        resolved_weights = p_rm
+
+        # 3. Model loading and worker startup (logs ERROR on failure and returns None)
+        try:
+            if not resolved_weights.exists():
+                raise FileNotFoundError(f"Model weights not found at: '{resolved_weights}'")
+
+            adapter = YOLOObjectDetectorAdapter(
+                confidence_threshold=conf_thresh,
+                target_class_ids=target_ids,
+            )
+            target_device = pose_device if pose_device is not None else "cuda"
+            adapter.load(resolved_weights, device=target_device)
+
+            cam_id = getattr(self._camera, "camera_id", "default")
+            return ObjectDetectionWorker(
+                detector=adapter,
+                interval_seconds=interval_s,
+                camera_id=cam_id,
+            )
+        except Exception as exc:
+            logger.error("Failed to initialize secondary object detection worker: %s", exc)
+            return None
 
     def _create_default_detector(self) -> DetectorPort:
         """Instantiate production YOLOPoseAdapter. Fails fast if model or CUDA cannot be initialized."""
@@ -387,6 +524,13 @@ class InferencePipeline:
         context.timestamp_utc = frame.timestamp
         self.latest_frame_context = context
         self.last_context = context
+
+        # Secondary Object Detection dispatch
+        if self._object_detection_worker is not None:
+            self._object_detection_worker.submit(img_bgr, context.timestamp_utc)
+            objs, obj_ts, _ = self._object_detection_worker.latest(context.timestamp_utc)
+            context.object_detections = objs
+            context.object_detections_timestamp_utc = obj_ts
 
         if self._aggregator is not None:
             context.plugin_repository = self._aggregator.repository
@@ -545,6 +689,12 @@ class InferencePipeline:
 
     def stop(self) -> None:
         """Stop and release AI pipeline resources."""
+        if self._object_detection_worker is not None:
+            try:
+                self._object_detection_worker.stop(timeout=2.0)
+            except Exception as ow_exc:
+                logger.warning("Error stopping object detection worker: %s", ow_exc)
+
         if not self._is_initialized:
             return
 
