@@ -64,3 +64,5 @@ These 18 failures are pre-existing on clean commit `7f948f3`:
 
 ## 5. Pass Criterion
 Zero new failures beyond the 18 listed above; zero new collection errors beyond the 5 listed above; all 31 newly introduced Phase 0 tests must pass (559 + 31 = 590 passed).
+
+20 failed, 730 passed, 1 skipped, 5 errors, dengan rincian Running 22, Queue 29, Fall 20, cooldown 7, snapshot 6, object detection 19, abandoned 23, dan dua catatan: test_pipeline_worker_bounded_retry bisa gagal acak (jalankan sendirian), serta penyebab error koleksi di atas.
