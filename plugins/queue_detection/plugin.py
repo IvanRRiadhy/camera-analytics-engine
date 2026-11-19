@@ -141,6 +141,17 @@ class QueueDetectionPlugin(BaseAnalyticsPlugin):
         self._stationary_since.clear()
         self._track_zone_entry.clear()
         self._clear_start_ts = None
+        logger.info(
+            "[Plugin:%s] Initialized (enabled=%s, enabled_alerts=%s, effective_alerts=%s, rule_id=%s, queue_zone_id=%s, max_len=%d, max_wait=%.1fs)",
+            self.name,
+            self.enabled,
+            self.enabled_alerts,
+            self.effective_alerts,
+            self.rule_id,
+            self.queue_zone_id,
+            self.max_queue_length,
+            self.max_wait_seconds,
+        )
         return True
 
     def process(self, context: SharedAnalyticsContext) -> list[BaseRuntimeEvent]:

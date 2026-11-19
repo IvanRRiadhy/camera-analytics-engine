@@ -1013,5 +1013,41 @@ class TestAbandonedObjectDetectionPlugin(unittest.TestCase):
                 self.assertIn(obj_id, plugin._tracked_objects, "Tracking continues when fresh detections resume")
 
 
+def test_abandoned_object_startup_visibility(caplog: Any) -> None:
+    """Startup visibility test: INFO log line on initialize() with effective flags and thresholds."""
+    import logging
+    from camera_analytics.plugins.abandoned_object_detection.plugin import AbandonedObjectDetectionPlugin
+    from camera_analytics.plugins.framework.context import PluginContext
+
+    caplog.set_level(logging.INFO)
+
+    # 1. enabled=true, enabled_alerts=true -> effective_alerts=True
+    plugin_enabled = AbandonedObjectDetectionPlugin()
+    cfg_enabled = {
+        "abandoned_object_detection": {
+            "enabled": True,
+            "enabled_alerts": True,
+            "detector_interval_seconds": 2.0,
+            "rule_id": "abandoned_rule_01",
+            "abandoned_warning_seconds": 25.0,
+        }
+    }
+    plugin_enabled.initialize(PluginContext(pipeline_id="p1", camera_id="cam_01", config=cfg_enabled))
+    assert "[Plugin:Abandoned Object Detection] Initialized" in caplog.text
+    assert "effective_alerts=True" in caplog.text
+    assert "detector_interval_seconds=2.0" in caplog.text
+    assert "second_detector_requested=True" in caplog.text
+    assert "rule_id=abandoned_rule_01" in caplog.text
+
+    # 2. Loaded but not enabled (enabled=false) -> effective_alerts=False
+    caplog.clear()
+    plugin_disabled = AbandonedObjectDetectionPlugin()
+    cfg_disabled = {"abandoned_object_detection": {"enabled": False, "enabled_alerts": True, "detector_interval_seconds": 1.5}}
+    plugin_disabled.initialize(PluginContext(pipeline_id="p1", camera_id="cam_01", config=cfg_disabled))
+    assert "[Plugin:Abandoned Object Detection] Initialized" in caplog.text
+    assert "effective_alerts=False" in caplog.text
+    assert "second_detector_requested=False" in caplog.text
+
+
 if __name__ == "__main__":
     unittest.main()

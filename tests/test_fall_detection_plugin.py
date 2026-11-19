@@ -715,5 +715,30 @@ class TestFallDetectionPlugin(unittest.TestCase):
         self.assertFalse(helper.rekey_episode("rule_01", "cam_01", old_track_id=2, new_track_id=3))
 
 
+def test_fall_detection_startup_visibility(caplog: Any) -> None:
+    """Startup visibility test: INFO log line on initialize() with effective flags and thresholds."""
+    import logging
+    from camera_analytics.plugins.fall_detection.plugin import FallDetectionPlugin
+    from camera_analytics.plugins.framework.context import PluginContext
+
+    caplog.set_level(logging.INFO)
+
+    # 1. enabled=true, enabled_alerts=true -> effective_alerts=True
+    plugin_enabled = FallDetectionPlugin()
+    cfg_enabled = {"fall_detection": {"enabled": True, "enabled_alerts": True, "rule_id": "fall_rule_01", "torso_angle_standing_deg": 30.0}}
+    plugin_enabled.initialize(PluginContext(pipeline_id="p1", camera_id="cam_01", config=cfg_enabled))
+    assert "[Plugin:Fall Detection] Initialized" in caplog.text
+    assert "effective_alerts=True" in caplog.text
+    assert "rule_id=fall_rule_01" in caplog.text
+
+    # 2. Loaded but not enabled (enabled=false) -> effective_alerts=False
+    caplog.clear()
+    plugin_disabled = FallDetectionPlugin()
+    cfg_disabled = {"fall_detection": {"enabled": False, "enabled_alerts": True}}
+    plugin_disabled.initialize(PluginContext(pipeline_id="p1", camera_id="cam_01", config=cfg_disabled))
+    assert "[Plugin:Fall Detection] Initialized" in caplog.text
+    assert "effective_alerts=False" in caplog.text
+
+
 if __name__ == "__main__":
     unittest.main()

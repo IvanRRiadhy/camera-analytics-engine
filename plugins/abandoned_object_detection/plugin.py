@@ -254,6 +254,20 @@ class AbandonedObjectDetectionPlugin(BaseAnalyticsPlugin):
         self._reset_gap_seconds = self._safe_float(cfg_dict.get("reset_gap_seconds"), 30.0, 1.0, 3600.0)
 
         self._alert_helper = AlertLifecycleHelper(default_cooldown_ms=30000)
+        eff_alerts = bool(self._enabled and self._enabled_alerts)
+        det_interval_s = self._safe_float(cfg_dict.get("detector_interval_seconds"), 1.0, 0.2, 10.0)
+        logger.info(
+            "[Plugin:%s] Initialized (enabled=%s, enabled_alerts=%s, effective_alerts=%s, rule_id=%s, detector_interval_seconds=%.1f, second_detector_requested=%s, warning=%.1fs, critical=%.1fs)",
+            self.name,
+            self._enabled,
+            self._enabled_alerts,
+            eff_alerts,
+            self._rule_id,
+            det_interval_s,
+            eff_alerts,
+            self._abandoned_warning_seconds,
+            self._abandoned_critical_seconds,
+        )
 
     def shutdown(self) -> None:
         """Clear all active tracks and reset plugin state."""

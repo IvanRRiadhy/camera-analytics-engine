@@ -344,6 +344,17 @@ class FallDetectionPlugin(BaseAnalyticsPlugin):
             min_keypoint_confidence=self._min_keypoint_confidence,
         )
         self._alert_helper = AlertLifecycleHelper(default_cooldown_ms=int(self._cooldown_seconds * 1000.0))
+        logger.info(
+            "[Plugin:%s] Initialized (enabled=%s, enabled_alerts=%s, effective_alerts=%s, rule_id=%s, standing_deg=%.1f, lying_deg=%.1f, cooldown=%.1fs)",
+            self.name,
+            self._enabled,
+            self._enabled_alerts,
+            bool(self._enabled and self._enabled_alerts),
+            self._rule_id,
+            self._torso_angle_standing_deg,
+            self._torso_angle_lying_deg,
+            self._cooldown_seconds,
+        )
 
     def shutdown(self) -> None:
         """Clear all active states and episodes."""

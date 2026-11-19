@@ -1293,3 +1293,29 @@ class TestQueueDetectionPluginPhaseC(unittest.TestCase):
         self.assertGreaterEqual(wait_ms, 13_000)
         self.assertLessEqual(wait_ms, 14_500)
         self.assertLessEqual(wait_ms, 86_400_000)
+
+
+def test_queue_detection_startup_visibility(caplog: Any) -> None:
+    """Startup visibility test: INFO log line on initialize() with effective flags and thresholds."""
+    import logging
+    from camera_analytics.plugins.queue_detection.plugin import QueueDetectionPlugin
+    from camera_analytics.plugins.framework.context import PluginContext
+
+    caplog.set_level(logging.INFO)
+
+    # 1. enabled=true, enabled_alerts=true -> effective_alerts=True
+    plugin_enabled = QueueDetectionPlugin()
+    cfg_enabled = {"queue_detection": {"enabled": True, "enabled_alerts": True, "queue_zone_id": "zone_q1", "rule_id": "queue_rule_01"}}
+    plugin_enabled.initialize(PluginContext(pipeline_id="p1", camera_id="cam_01", config=cfg_enabled))
+    assert "[Plugin:Queue Detection] Initialized" in caplog.text
+    assert "effective_alerts=True" in caplog.text
+    assert "queue_zone_id=zone_q1" in caplog.text
+    assert "rule_id=queue_rule_01" in caplog.text
+
+    # 2. Loaded but not enabled (enabled=false) -> effective_alerts=False
+    caplog.clear()
+    plugin_disabled = QueueDetectionPlugin()
+    cfg_disabled = {"queue_detection": {"enabled": False, "enabled_alerts": True, "queue_zone_id": "zone_q2"}}
+    plugin_disabled.initialize(PluginContext(pipeline_id="p1", camera_id="cam_01", config=cfg_disabled))
+    assert "[Plugin:Queue Detection] Initialized" in caplog.text
+    assert "effective_alerts=False" in caplog.text
