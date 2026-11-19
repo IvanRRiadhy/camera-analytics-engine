@@ -43,6 +43,15 @@ EVENT_TYPE_ALIAS_MAP: Dict[str, str] = {
     "crowd_detection": "CROWD_ALERT",
     "running": "RUNNING_DETECTED",
     "running_detection": "RUNNING_DETECTED",
+    "fall": "FALL_DETECTED",
+    "fall_detection": "FALL_DETECTED",
+    "fall_detected": "FALL_DETECTED",
+    "queue": "QUEUE_ALERT",
+    "queue_detection": "QUEUE_ALERT",
+    "queue_alert": "QUEUE_ALERT",
+    "abandoned": "ABANDONED_OBJECT_ALERT",
+    "abandoned_object_detection": "ABANDONED_OBJECT_ALERT",
+    "abandoned_object_alert": "ABANDONED_OBJECT_ALERT",
 }
 
 

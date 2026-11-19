@@ -239,6 +239,80 @@ class TestSnapshotHookGroupA(unittest.TestCase):
         self.assertEqual(hook.stats["written"], 0)
         self.assertIsNone(evt.snapshot_path)
 
+    def test_t7_event_type_aliases_and_isolation(self) -> None:
+        """T7. EVENT_TYPE_ALIAS_MAP aliases and isolation:
+        - fall, fall_detection, fall_detected (and uppercase) enable FALL_DETECTED
+        - queue, queue_detection, queue_alert (and uppercase) enable QUEUE_ALERT
+        - abandoned, abandoned_object_detection, abandoned_object_alert (and uppercase) enable ABANDONED_OBJECT_ALERT
+        - unrelated events (e.g. LOITERING_ALERT) are NOT enabled when not configured
+        - user's current snapshot_on ['cross_line_intrusion', 'loitering', 'fall_detection'] selects FALL_DETECTED and LOITERING_ALERT, but NOT QUEUE_ALERT or ABANDONED_OBJECT_ALERT
+        """
+        dummy_frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+
+        # 1. Fall aliases (lowercase and uppercase)
+        fall_aliases = ["fall", "fall_detection", "fall_detected", "FALL", "FALL_DETECTION", "FALL_DETECTED"]
+        for alias in fall_aliases:
+            cfg = SnapshotConfig(save_snapshot=True, snapshot_on=[alias], snapshot_dir="snap_{date}")
+            hook = EventSnapshotHook(snapshot_writer=self.writer, config=cfg, timezone_str="UTC")
+            self.assertTrue(hook.is_event_type_enabled("FALL_DETECTED"), f"Alias '{alias}' failed to enable FALL_DETECTED")
+            self.assertFalse(hook.is_event_type_enabled("LOITERING_ALERT"), f"Alias '{alias}' unexpectedly enabled LOITERING_ALERT")
+
+            evt_fall = BaseRuntimeEvent(event_type="FALL_DETECTED", camera_id="c1", timestamp_utc=100.0, track_id=1, severity="CRITICAL", attributes={"alert": {"lifecycle": "raised"}})
+            evt_loit = BaseRuntimeEvent(event_type="LOITERING_ALERT", camera_id="c1", timestamp_utc=100.0, track_id=2, severity="WARNING", attributes={"alert": {"lifecycle": "raised"}})
+            hook.process_events([evt_fall, evt_loit], current_frame=dummy_frame, now_ts=100.0)
+            self.assertIsNotNone(evt_fall.snapshot_path, f"Alias '{alias}' did not process snapshot for FALL_DETECTED")
+            self.assertIsNone(evt_loit.snapshot_path, f"Alias '{alias}' incorrectly processed snapshot for LOITERING_ALERT")
+
+        # 2. Queue aliases (lowercase and uppercase)
+        queue_aliases = ["queue", "queue_detection", "queue_alert", "QUEUE", "QUEUE_DETECTION", "QUEUE_ALERT"]
+        for alias in queue_aliases:
+            cfg = SnapshotConfig(save_snapshot=True, snapshot_on=[alias], snapshot_dir="snap_{date}")
+            hook = EventSnapshotHook(snapshot_writer=self.writer, config=cfg, timezone_str="UTC")
+            self.assertTrue(hook.is_event_type_enabled("QUEUE_ALERT"), f"Alias '{alias}' failed to enable QUEUE_ALERT")
+            self.assertFalse(hook.is_event_type_enabled("LOITERING_ALERT"), f"Alias '{alias}' unexpectedly enabled LOITERING_ALERT")
+
+            evt_queue = BaseRuntimeEvent(event_type="QUEUE_ALERT", camera_id="c1", timestamp_utc=200.0, track_id=1, severity="WARNING", attributes={"alert": {"lifecycle": "raised"}})
+            hook.process_events([evt_queue], current_frame=dummy_frame, now_ts=200.0)
+            self.assertIsNotNone(evt_queue.snapshot_path, f"Alias '{alias}' did not process snapshot for QUEUE_ALERT")
+
+        # 3. Abandoned object aliases (lowercase and uppercase)
+        abandoned_aliases = [
+            "abandoned", "abandoned_object_detection", "abandoned_object_alert",
+            "ABANDONED", "ABANDONED_OBJECT_DETECTION", "ABANDONED_OBJECT_ALERT"
+        ]
+        for alias in abandoned_aliases:
+            cfg = SnapshotConfig(save_snapshot=True, snapshot_on=[alias], snapshot_dir="snap_{date}")
+            hook = EventSnapshotHook(snapshot_writer=self.writer, config=cfg, timezone_str="UTC")
+            self.assertTrue(hook.is_event_type_enabled("ABANDONED_OBJECT_ALERT"), f"Alias '{alias}' failed to enable ABANDONED_OBJECT_ALERT")
+            self.assertFalse(hook.is_event_type_enabled("LOITERING_ALERT"), f"Alias '{alias}' unexpectedly enabled LOITERING_ALERT")
+
+            evt_ab = BaseRuntimeEvent(event_type="ABANDONED_OBJECT_ALERT", camera_id="c1", timestamp_utc=300.0, track_id=1, severity="WARNING", attributes={"alert": {"lifecycle": "raised"}})
+            hook.process_events([evt_ab], current_frame=dummy_frame, now_ts=300.0)
+            self.assertIsNotNone(evt_ab.snapshot_path, f"Alias '{alias}' did not process snapshot for ABANDONED_OBJECT_ALERT")
+
+        # 4. User's current standalone config: ["cross_line_intrusion", "loitering", "fall_detection"]
+        user_cfg = SnapshotConfig(
+            save_snapshot=True,
+            snapshot_on=["cross_line_intrusion", "loitering", "fall_detection"],
+            snapshot_dir="snap_{date}",
+        )
+        user_hook = EventSnapshotHook(snapshot_writer=self.writer, config=user_cfg, timezone_str="UTC")
+        self.assertTrue(user_hook.is_event_type_enabled("FALL_DETECTED"), "User config with fall_detection must enable FALL_DETECTED")
+        self.assertTrue(user_hook.is_event_type_enabled("LOITERING_ALERT"), "User config with loitering must enable LOITERING_ALERT")
+        self.assertFalse(user_hook.is_event_type_enabled("QUEUE_ALERT"), "User config without queue must NOT enable QUEUE_ALERT")
+        self.assertFalse(user_hook.is_event_type_enabled("ABANDONED_OBJECT_ALERT"), "User config without abandoned must NOT enable ABANDONED_OBJECT_ALERT")
+
+        e_fall = BaseRuntimeEvent(event_type="FALL_DETECTED", camera_id="c1", timestamp_utc=400.0, track_id=1, severity="CRITICAL", attributes={"alert": {"lifecycle": "raised"}})
+        e_loit = BaseRuntimeEvent(event_type="LOITERING_ALERT", camera_id="c1", timestamp_utc=400.0, track_id=2, severity="WARNING", attributes={"alert": {"lifecycle": "raised"}})
+        e_queue = BaseRuntimeEvent(event_type="QUEUE_ALERT", camera_id="c1", timestamp_utc=400.0, track_id=3, severity="WARNING", attributes={"alert": {"lifecycle": "raised"}})
+        e_ab = BaseRuntimeEvent(event_type="ABANDONED_OBJECT_ALERT", camera_id="c1", timestamp_utc=400.0, track_id=4, severity="WARNING", attributes={"alert": {"lifecycle": "raised"}})
+
+        user_hook.process_events([e_fall, e_loit, e_queue, e_ab], current_frame=dummy_frame, now_ts=400.0)
+        self.assertIsNotNone(e_fall.snapshot_path)
+        self.assertIsNotNone(e_loit.snapshot_path)
+        self.assertIsNone(e_queue.snapshot_path)
+        self.assertIsNone(e_ab.snapshot_path)
+
 
 if __name__ == "__main__":
     unittest.main()
