@@ -1,0 +1,18 @@
+{
+  "plugin_id": "abandoned_object_detection",
+  "name": "Abandoned Object Detection",
+  "version": "1.0.0",
+  "sdk_version": "1.0.0",
+  "entry_point": "camera_analytics.plugins.abandoned_object_detection.plugin.AbandonedObjectDetectionPlugin",
+  "author": "Enterprise Analytics Team",
+  "description": "Monitors left-behind and unattended stationary objects to detect security hazards in real-time.",
+  "capabilities": [
+    "TRACKING",
+    "SPATIAL"
+  ],
+  "execution_policy": {
+    "execution_mode": "EVERY_FRAME",
+    "interval": 1
+  },
+  "priority": 20
+}
