@@ -43,6 +43,46 @@ from camera_analytics.utils.url_sanitizer import redact_rtsp_url
 logger = logging.getLogger(__name__)
 
 
+def parse_duration_seconds(val: Any) -> Optional[float]:
+    """Parse duration value into seconds float. Accepts int, float, or string like '30s', '2m'."""
+    if val is None:
+        return None
+    if isinstance(val, (int, float)):
+        return float(val)
+    if isinstance(val, str):
+        v = val.strip().lower()
+        if v.endswith("ms"):
+            try:
+                return float(v[:-2]) / 1000.0
+            except ValueError:
+                return None
+        if v.endswith("s"):
+            try:
+                return float(v[:-1])
+            except ValueError:
+                return None
+        if v.endswith("m"):
+            try:
+                return float(v[:-1]) * 60.0
+            except ValueError:
+                return None
+        try:
+            return float(v)
+        except ValueError:
+            return None
+    return None
+
+
+def parse_overcrowd_limit(val: Any) -> Optional[int]:
+    """Parse overcrowd threshold into integer or None."""
+    if val is None or val is False:
+        return None
+    try:
+        return int(val)
+    except (ValueError, TypeError):
+        return None
+
+
 class StandaloneConfigurationProvider(ConfigurationProvider):
     """ConfigurationProvider loading local JSON configuration files for Standalone Mode."""
 
@@ -136,6 +176,14 @@ class StandaloneConfigurationProvider(ConfigurationProvider):
         cameras_map: Dict[str, Camera] = {}
         pipeline_configs: Dict[str, PipelineConfiguration] = {}
 
+        # Top-level zone definitions catalog (metadata, plugin_settings, templates)
+        global_zones_catalog: Dict[str, dict[str, Any]] = {}
+        for gz in raw_data.get("zones", []):
+            if isinstance(gz, dict):
+                gid = str(gz.get("zone_id") or gz.get("id") or gz.get("zoneId") or "")
+                if gid:
+                    global_zones_catalog[gid] = gz
+
         # Module settings (top-level or per-camera)
         global_module_settings = raw_data.get("module_settings", {})
         if not isinstance(global_module_settings, dict):
@@ -184,20 +232,86 @@ class StandaloneConfigurationProvider(ConfigurationProvider):
                     continue
                 seen_zone_ids.add(z_id)
 
-                z_raw_copy = dict(z_raw)
+                # Lookup global zone template if defined
+                z_tmpl = global_zones_catalog.get(z_id, {})
+
+                z_raw_copy = dict(z_tmpl)
+                z_raw_copy.update(z_raw)
                 z_raw_copy["zone_id"] = z_id
                 loaded_raw_zones.append(z_raw_copy)
 
-                z_name = z_raw.get("name", z_id)
-                z_type_str = str(z_raw.get("type", z_raw.get("zone_type", "REGION"))).upper()
+                z_name = z_raw.get("name") or z_tmpl.get("name") or z_id
+                z_type_str = str(
+                    z_raw.get("type")
+                    or z_raw.get("zone_type")
+                    or z_tmpl.get("zone_type")
+                    or z_tmpl.get("type")
+                    or "REGION"
+                ).upper()
                 if z_type_str == "POLYGON":
                     z_type_str = "REGION"
                 z_type = ZoneType[z_type_str] if z_type_str in ZoneType.__members__ else ZoneType.REGION
 
-                pts = [Point(x=int(p[0]), y=int(p[1])) for p in z_raw.get("points", [])]
-                color = tuple(z_raw.get("color", [0, 255, 0]))
-                rules = list(z_raw.get("rules", []))
-                raw_exclusions = z_raw.get("exclusion_zones", z_raw.get("exclusionZones", []))
+                pts_source = z_raw.get("points") if "points" in z_raw else z_tmpl.get("points", [])
+                pts = [Point(x=int(p[0]), y=int(p[1])) for p in pts_source]
+                color = tuple(z_raw.get("color") or z_tmpl.get("color") or [0, 255, 0])
+                rules = list(z_raw.get("rules") or z_tmpl.get("rules") or [])
+
+                # Merge metadata
+                meta: dict[str, Any] = {}
+                if isinstance(z_tmpl.get("metadata"), dict):
+                    meta.update(z_tmpl["metadata"])
+                if isinstance(z_raw.get("metadata"), dict):
+                    meta.update(z_raw["metadata"])
+
+                # Merge plugin_settings
+                plugin_settings: dict[str, Any] = {}
+                if isinstance(z_tmpl.get("plugin_settings"), dict):
+                    plugin_settings.update(z_tmpl["plugin_settings"])
+                if isinstance(z_raw.get("plugin_settings"), dict):
+                    plugin_settings.update(z_raw["plugin_settings"])
+
+                if plugin_settings:
+                    meta["plugin_settings"] = plugin_settings
+                    # Helper parsing for loitering (e.g. "30s", 30, null)
+                    if "loitering" in plugin_settings:
+                        if plugin_settings["loitering"] is None:
+                            meta["loitering_threshold_seconds"] = None
+                        else:
+                            loit_val = parse_duration_seconds(plugin_settings["loitering"])
+                            if loit_val is not None:
+                                meta["loitering_threshold_seconds"] = loit_val
+
+                    # Helper parsing for overcrowd (e.g. 5, null)
+                    if "overcrowd" in plugin_settings:
+                        if plugin_settings["overcrowd"] is None:
+                            meta["crowd_threshold"] = None
+                        else:
+                            crowd_val = parse_overcrowd_limit(plugin_settings["overcrowd"])
+                            if crowd_val is not None:
+                                meta["crowd_threshold"] = crowd_val
+
+                    # Helper parsing for queue_detection (e.g. 3, 5, null)
+                    for q_key in ("queue_detection", "queue-detection", "queue"):
+                        if q_key in plugin_settings:
+                            if plugin_settings[q_key] is None:
+                                meta["queue_threshold"] = None
+                                meta["min_queue_length"] = None
+                            else:
+                                try:
+                                    q_val = int(plugin_settings[q_key])
+                                    meta["queue_threshold"] = q_val
+                                    meta["min_queue_length"] = q_val
+                                except (ValueError, TypeError):
+                                    pass
+                            break
+
+                raw_exclusions = (
+                    z_raw.get("exclusion_zones")
+                    or z_raw.get("exclusionZones")
+                    or z_tmpl.get("exclusion_zones")
+                    or z_tmpl.get("exclusionZones", [])
+                )
                 parsed_exclusions: list[list[Point]] = []
                 for ex in raw_exclusions:
                     pts_list: list[Point] = []
@@ -222,7 +336,7 @@ class StandaloneConfigurationProvider(ConfigurationProvider):
                     zone_type=z_type,
                     points=pts,
                     color=color,
-                    metadata=z_raw.get("metadata", {}),
+                    metadata=meta,
                     rules=rules,
                     exclusion_zones=parsed_exclusions,
                 )

@@ -50,18 +50,41 @@ class LoiteringDetectionPlugin(BaseAnalyticsPlugin):
         )
         return True
 
-    def _get_zone_threshold(self, zone_id: str, zone_model: Optional[Any], context: SharedAnalyticsContext) -> float:
-        """Resolve loitering dwell threshold for a specific zone."""
+    def _get_zone_threshold(self, zone_id: str, zone_model: Optional[Any], context: SharedAnalyticsContext) -> Optional[float]:
+        """Resolve loitering dwell threshold for a specific zone. Returns None if loitering is disabled."""
         # 1. Configured zone override
         if zone_id in self.zone_thresholds:
             return self.zone_thresholds[zone_id]
 
-        # 2. Zone metadata override (e.g. loitering_threshold_seconds in zone definition)
+        # 2. Zone metadata override (e.g. loitering_threshold_seconds or plugin_settings in zone definition)
         if zone_model is not None:
             meta = getattr(zone_model, "metadata", {})
             if isinstance(meta, dict):
+                # Check plugin_settings
+                ps = meta.get("plugin_settings", {})
+                if isinstance(ps, dict) and "loitering" in ps:
+                    if ps["loitering"] is None:
+                        return None
+                    if isinstance(ps["loitering"], (int, float)):
+                        return float(ps["loitering"])
+                    if isinstance(ps["loitering"], str):
+                        v = ps["loitering"].strip().lower()
+                        if v.endswith("s"):
+                            v = v[:-1].strip()
+                        elif v.endswith("m"):
+                            try:
+                                return float(v[:-1].strip()) * 60.0
+                            except ValueError:
+                                pass
+                        try:
+                            return float(v)
+                        except ValueError:
+                            pass
+
                 for key in ("loitering_threshold_seconds", "loitering_threshold", "loitering_seconds"):
                     if key in meta:
+                        if meta[key] is None:
+                            return None
                         try:
                             return float(meta[key])
                         except (ValueError, TypeError):
@@ -107,18 +130,30 @@ class LoiteringDetectionPlugin(BaseAnalyticsPlugin):
         # 1. Update internal track-zone presence and calculate dwell
         current_presences: Set[Tuple[int, str]] = set()
 
+        is_zone_events_active = bool(
+            getattr(context, "zone_events_enabled", False)
+            or getattr(context, "zone_event_aggregator", None) is not None
+            or bool(active_zones_map)
+        )
+
         if spatial_snap is not None and hasattr(spatial_snap, "track_states"):
             for tid, t_st in spatial_snap.track_states.items():
-                for zid in t_st.active_zone_ids:
-                    current_presences.add((tid, zid))
-                    if (tid, zid) not in self._track_zone_entry:
-                        # Initialize entry timestamp
-                        if zid in t_st.zone_entry_timestamps:
-                            self._track_zone_entry[(tid, zid)] = float(t_st.zone_entry_timestamps[zid])
-                        elif zid in t_st.zone_dwell_frames and t_st.zone_dwell_frames[zid] > 0:
-                            self._track_zone_entry[(tid, zid)] = now_ts - (t_st.zone_dwell_frames[zid] / 25.0)
-                        else:
-                            self._track_zone_entry[(tid, zid)] = now_ts
+                active_zids = getattr(t_st, "active_zone_ids", None)
+                if active_zids is None and hasattr(t_st, "zone_dwell_frames"):
+                    active_zids = set(t_st.zone_dwell_frames.keys())
+                if active_zids:
+                    for zid in active_zids:
+                        current_presences.add((tid, zid))
+                        if (tid, zid) not in self._track_zone_entry:
+                            # Initialize entry timestamp
+                            entry_ts_map = getattr(t_st, "zone_entry_timestamps", {}) or {}
+                            dwell_fr_map = getattr(t_st, "zone_dwell_frames", {}) or {}
+                            if zid in entry_ts_map:
+                                self._track_zone_entry[(tid, zid)] = float(entry_ts_map[zid])
+                            elif zid in dwell_fr_map and dwell_fr_map[zid] > 0:
+                                self._track_zone_entry[(tid, zid)] = now_ts - (dwell_fr_map[zid] / 25.0)
+                            else:
+                                self._track_zone_entry[(tid, zid)] = now_ts
 
         # Fallback to zone_event_aggregator active states
         ze_agg = getattr(context, "zone_event_aggregator", None)
@@ -146,18 +181,23 @@ class LoiteringDetectionPlugin(BaseAnalyticsPlugin):
             zone_obj = active_zones_map.get(zid)
             z_thresh = self._get_zone_threshold(zid, zone_obj, context)
 
-            if dwell_s >= z_thresh:
+            if z_thresh is not None and dwell_s >= z_thresh:
                 all_loitering_tids.add(tid)
                 loitering_by_zone.setdefault(zid, []).append(tid)
 
                 # Check alert cooldown
                 last_alert = self._last_alert_ts.get((tid, zid), 0.0)
                 if (now_ts - last_alert) >= self.cooldown_s:
-                    self._last_alert_ts[(tid, zid)] = now_ts
+                    # ONLY emit alert if track is currently detected in frame with a valid bounding box
+                    if tid not in tracks_by_id:
+                        continue
 
-                    # Gather Person Details
-                    trk = tracks_by_id.get(tid, {})
-                    raw_bbox = trk.get("bbox", [0.0, 0.0, 100.0, 100.0])
+                    trk = tracks_by_id[tid]
+                    raw_bbox = trk.get("bbox")
+                    if not raw_bbox or len(raw_bbox) < 4:
+                        continue
+
+                    self._last_alert_ts[(tid, zid)] = now_ts
                     conf = float(trk.get("confidence", 0.95))
                     norm_bbox = [
                         round(float(raw_bbox[0]) / max(1, w), 4),
@@ -227,6 +267,13 @@ class LoiteringDetectionPlugin(BaseAnalyticsPlugin):
                         disp_name, tid, z_name, dwell_s, z_thresh
                     )
 
+        # If zone_events is disabled, maintain legacy 150-frame parity check
+        if not is_zone_events_active and spatial_snap is not None and hasattr(spatial_snap, "track_states"):
+            for tid, t_st in spatial_snap.track_states.items():
+                dwell_frames_map = getattr(t_st, "zone_dwell_frames", {}) or {}
+                if any(f >= 150 for f in dwell_frames_map.values()):
+                    all_loitering_tids.add(tid)
+
         # 3. Update PluginStateRepository for 1Hz snapshot telemetry
         if hasattr(context, "plugin_repository") and context.plugin_repository is not None:
             from camera_analytics.runtime.analytics.models import LoiteringState
@@ -236,16 +283,18 @@ class LoiteringDetectionPlugin(BaseAnalyticsPlugin):
             )
             context.plugin_repository.update_state("loitering", st)
 
-            for z_id in active_zones_map.keys():
-                z_tids = loitering_by_zone.get(z_id, [])
-                context.plugin_repository.update_zone_metric(
-                    "loitering",
-                    z_id,
-                    {
-                        "active": len(z_tids),
-                        "trackIds": list(z_tids),
-                    },
-                )
+            if is_zone_events_active:
+                all_zone_ids = set(active_zones_map.keys()) | set(loitering_by_zone.keys())
+                for z_id in all_zone_ids:
+                    z_tids = loitering_by_zone.get(z_id, [])
+                    context.plugin_repository.update_zone_metric(
+                        "loitering",
+                        z_id,
+                        {
+                            "active": len(z_tids),
+                            "trackIds": list(z_tids),
+                        },
+                    )
 
         elapsed_ms = (time.perf_counter() - start_t) * 1000.0
         self.last_inference_time_ms = elapsed_ms

@@ -203,3 +203,110 @@ def test_crowd_detection_alert_with_all_person_details():
 
     # Verify snapshot attached
     assert hasattr(evt, "_snapshot_source")
+
+
+def test_loitering_does_not_alert_for_disappeared_track_nor_osd_box():
+    """Verify that when a track is no longer detected in context.tracks, no phantom loitering alert or OSD crop is emitted."""
+    plugin = LoiteringDetectionPlugin()
+    ctx_init = PluginContext(
+        pipeline_id="pipe_test",
+        camera_id="cam_01",
+        config={
+            "loitering_detection": {
+                "loitering_threshold_seconds": 10.0,
+                "cooldown_seconds": 30.0,
+            }
+        },
+    )
+    plugin.initialize(ctx_init)
+    plugin.start()
+
+    zone = ZoneModel(
+        id="critical_zone_01",
+        name="Restricted Lobby Area",
+        type=ZoneType.REGION,
+        enabled=True,
+        polygon_normalized=[Point2D(0.1, 0.1), Point2D(0.9, 0.1), Point2D(0.9, 0.9), Point2D(0.1, 0.9)],
+    )
+
+    # Track 90 was recorded entering at t=100.0
+    plugin._track_zone_entry[(90, "critical_zone_01")] = 100.0
+
+    # Frame at t=120.0s (dwell 20s > 10s), but Track 90 has left (tracks is empty)
+    context_no_person = SimpleNamespace(
+        camera_id="cam_01",
+        pipeline_id="pipe_test",
+        timestamp_utc=120.0,
+        frame=np.zeros((1080, 1920, 3), dtype=np.uint8),
+        tracks=[],  # No person currently detected!
+        human_states={},
+        zones=[zone],
+        spatial_snapshot=SimpleNamespace(
+            active_zones=[zone],
+            track_states={},
+        ),
+    )
+
+    events = plugin.process(context_no_person)
+    # Must NOT emit alert when person is not in tracks!
+    assert len(events) == 0
+
+
+def test_crowd_track_without_bbox_is_skipped() -> None:
+    """Proves an occupant track lacking bbox is skipped from persons_list in CROWD_ALERT."""
+    from camera_analytics.plugins.crowd_detection.plugin import CrowdDetectionPlugin
+    from camera_analytics.plugins.framework.context import PluginContext
+
+    plugin = CrowdDetectionPlugin()
+    plugin.initialize(PluginContext(
+        pipeline_id="pipe_test",
+        camera_id="cam_01",
+        config={
+            "crowd_detection": {
+                "enabled": True,
+                "enabled_alerts": True,
+                "default_threshold": 1,
+                "cooldown_seconds": 0.0,
+            }
+        },
+    ))
+    plugin.start()
+
+    zone = SimpleNamespace(
+        id="lobby_zone",
+        zone_id="lobby_zone",
+        name="Lobby",
+        metadata={"crowd_threshold": 1},
+    )
+
+    # 2 tracks: track 1 has valid bbox, track 2 has no bbox
+    tracks = [
+        {"track_id": 1, "bbox": [100.0, 100.0, 200.0, 300.0], "confidence": 0.95},
+        {"track_id": 2, "confidence": 0.90},  # No bbox!
+    ]
+    spatial_snap = SimpleNamespace(
+        active_zones=[zone],
+        track_states={
+            1: SimpleNamespace(active_zone_ids={"lobby_zone"}),
+            2: SimpleNamespace(active_zone_ids={"lobby_zone"}),
+        },
+    )
+    context = SimpleNamespace(
+        camera_id="cam_01",
+        pipeline_id="pipe_test",
+        timestamp_utc=10.0,
+        frame=np.zeros((1080, 1920, 3), dtype=np.uint8),
+        tracks=tracks,
+        human_states={},
+        zones=[zone],
+        spatial_snapshot=spatial_snap,
+    )
+
+    events = plugin.process(context)
+    assert len(events) == 1
+    persons = events[0].attributes["persons"]
+    # Track 1 included, Track 2 skipped because it lacks bbox
+    assert len(persons) == 1
+    assert persons[0]["trackId"] == 1
+    assert "boundingBox" in persons[0]
+

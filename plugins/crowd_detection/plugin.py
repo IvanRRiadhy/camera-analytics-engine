@@ -50,18 +50,30 @@ class CrowdDetectionPlugin(BaseAnalyticsPlugin):
         )
         return True
 
-    def _get_zone_threshold(self, zone_id: str, zone_model: Optional[Any]) -> int:
-        """Resolve crowd occupancy threshold for a specific zone."""
+    def _get_zone_threshold(self, zone_id: str, zone_model: Optional[Any]) -> Optional[int]:
+        """Resolve crowd occupancy threshold for a specific zone. Returns None if disabled."""
         # 1. Configured zone override in module_settings
         if zone_id in self.zone_thresholds:
             return self.zone_thresholds[zone_id]
 
-        # 2. Zone metadata override (e.g. crowd_threshold or max_occupancy)
+        # 2. Zone metadata override (e.g. crowd_threshold, capacity, or plugin_settings)
         if zone_model is not None:
             meta = getattr(zone_model, "metadata", {})
             if isinstance(meta, dict):
+                # Check plugin_settings
+                ps = meta.get("plugin_settings", {})
+                if isinstance(ps, dict) and "overcrowd" in ps:
+                    if ps["overcrowd"] is None:
+                        return None
+                    try:
+                        return int(ps["overcrowd"])
+                    except (ValueError, TypeError):
+                        pass
+
                 for key in ("crowd_threshold", "max_occupancy", "capacity", "crowd_limit"):
                     if key in meta:
+                        if meta[key] is None:
+                            return None
                         try:
                             return int(meta[key])
                         except (ValueError, TypeError):
@@ -127,7 +139,7 @@ class CrowdDetectionPlugin(BaseAnalyticsPlugin):
             threshold = self._get_zone_threshold(zid, zone_obj)
             z_name = getattr(zone_obj, "name", zid) if zone_obj else zid
 
-            if count > threshold:
+            if threshold is not None and count > threshold:
                 # Zone is overcrowded! Check cooldown
                 last_alert = self._last_alert_ts.get(zid, 0.0)
                 if (now_ts - last_alert) >= self.cooldown_s:
@@ -137,7 +149,9 @@ class CrowdDetectionPlugin(BaseAnalyticsPlugin):
                     persons_list: List[Dict[str, Any]] = []
                     for trk in occupants:
                         tid = trk.get("track_id", 0)
-                        raw_bbox = trk.get("bbox", [0.0, 0.0, 100.0, 100.0])
+                        raw_bbox = trk.get("bbox")
+                        if not raw_bbox or len(raw_bbox) < 4:
+                            continue
                         conf = float(trk.get("confidence", 0.95))
                         norm_bbox = [
                             round(float(raw_bbox[0]) / max(1, w), 4),
@@ -157,10 +171,12 @@ class CrowdDetectionPlugin(BaseAnalyticsPlugin):
                         if spatial_snap is not None and hasattr(spatial_snap, "track_states"):
                             t_st = spatial_snap.track_states.get(tid)
                             if t_st is not None:
-                                if zid in t_st.zone_entry_timestamps:
-                                    dwell_s = max(0.0, now_ts - t_st.zone_entry_timestamps[zid])
-                                elif zid in t_st.zone_dwell_frames:
-                                    dwell_s = t_st.zone_dwell_frames[zid] / 25.0
+                                z_entries = getattr(t_st, "zone_entry_timestamps", {}) or {}
+                                z_dwells = getattr(t_st, "zone_dwell_frames", {}) or {}
+                                if zid in z_entries:
+                                    dwell_s = max(0.0, now_ts - z_entries[zid])
+                                elif zid in z_dwells:
+                                    dwell_s = z_dwells[zid] / 25.0
 
                         dwell_ms = int(round(dwell_s * 1000))
                         persons_list.append({
