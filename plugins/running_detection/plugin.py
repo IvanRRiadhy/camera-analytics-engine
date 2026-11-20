@@ -269,9 +269,12 @@ class RunningDetectionPlugin(BaseAnalyticsPlugin):
                                 "vector": {"x": round(float(ux), 4), "y": round(float(uy), 4)},
                             }
 
+                            raw_bbox = trk.get("bbox")
+                            if not raw_bbox or len(raw_bbox) < 4:
+                                continue
                             raw_conf = float(trk.get("confidence", 0.95))
                             person_payload = extract_person_identity(tid, human_states, track_confidence=raw_conf)
-                            norm_bbox = normalize_bbox(trk.get("bbox", [0, 0, 100, 100]), frame_width=w, frame_height=h)
+                            norm_bbox = normalize_bbox(raw_bbox, frame_width=w, frame_height=h)
 
                             zone_payload = (
                                 {

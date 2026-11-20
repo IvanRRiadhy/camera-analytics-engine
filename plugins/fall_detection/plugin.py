@@ -182,7 +182,7 @@ class FallTrackState:
     rule_id: str = "fall_detection"
     matched_zone: Optional[Any] = None
     last_ground_point: Tuple[float, float] = (0.0, 0.0)
-    last_raw_bbox: List[float] = field(default_factory=lambda: [0.0, 0.0, 100.0, 100.0])
+    last_raw_bbox: Optional[List[float]] = None
     last_confidence: float = 0.95
     last_posture: Optional[FallPostureResult] = None
 
@@ -432,7 +432,9 @@ class FallDetectionPlugin(BaseAnalyticsPlugin):
             tid = int(trk["track_id"])
             current_tids.add(tid)
 
-            raw_bbox = trk.get("bbox", [0.0, 0.0, 100.0, 100.0])
+            raw_bbox = trk.get("bbox")
+            if not raw_bbox or len(raw_bbox) < 4:
+                continue
             bx1, by1, bx2, by2 = float(raw_bbox[0]), float(raw_bbox[1]), float(raw_bbox[2]), float(raw_bbox[3])
             gp = ((bx1 + bx2) / 2.0, by2)
             raw_conf = float(trk.get("confidence", 0.95))
@@ -836,7 +838,7 @@ class FallDetectionPlugin(BaseAnalyticsPlugin):
         person_payload = extract_person_identity(st.track_id, human_states, track_confidence=st.last_confidence)
 
         norm_bbox: Optional[List[float]] = None
-        if has_frame_shape:
+        if has_frame_shape and st.last_raw_bbox and len(st.last_raw_bbox) >= 4:
             norm_bbox = normalize_bbox(st.last_raw_bbox, frame_width=fw, frame_height=fh)
 
         zone_payload = (
@@ -850,7 +852,15 @@ class FallDetectionPlugin(BaseAnalyticsPlugin):
 
         posture = st.last_posture
         torso_angle = posture.torso_angle_deg if posture else None
-        aspect_ratio = posture.aspect_ratio if posture else round((st.last_raw_bbox[2] - st.last_raw_bbox[0]) / max(1.0, st.last_raw_bbox[3] - st.last_raw_bbox[1]), 2)
+        aspect_ratio = (
+            posture.aspect_ratio
+            if posture
+            else (
+                round((st.last_raw_bbox[2] - st.last_raw_bbox[0]) / max(1.0, st.last_raw_bbox[3] - st.last_raw_bbox[1]), 2)
+                if (st.last_raw_bbox and len(st.last_raw_bbox) >= 4)
+                else None
+            )
+        )
         head_below_hip = posture.head_below_hip if posture else False
         pose_source = posture.pose_source if posture else "bbox"
 
@@ -871,7 +881,7 @@ class FallDetectionPlugin(BaseAnalyticsPlugin):
             "trigger": st.trigger,
             "poseSource": pose_source,
             "torsoAngleDeg": torso_angle,
-            "aspectRatio": round(float(aspect_ratio), 2),
+            "aspectRatio": round(float(aspect_ratio), 2) if aspect_ratio is not None else None,
             "headBelowHip": head_below_hip,
             "dropDisplacementBh": round(float(st.drop_displacement_bh), 3) if st.drop_displacement_bh is not None else None,
             "lyingDurationMs": lying_duration_ms,

@@ -212,25 +212,25 @@ class TestRunningDetectionPlugin(unittest.TestCase):
         kin = make_kinematics(track_id=1, smoothed_velocity_mps=3.5, track_age_s=2.5)
 
         # t=100.0 (start) and t=101.2 (triggers raised alert)
-        self.plugin.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=100.0, tracks=[{"track_id": 1}], track_kinematics={1: kin}))
-        evts = self.plugin.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=101.2, tracks=[{"track_id": 1}], track_kinematics={1: kin}))
+        self.plugin.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=100.0, tracks=[{"track_id": 1, "bbox": [50, 50, 150, 200]}], track_kinematics={1: kin}))
+        evts = self.plugin.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=101.2, tracks=[{"track_id": 1, "bbox": [50, 50, 150, 200]}], track_kinematics={1: kin}))
         self.assertEqual(len(evts), 1)
 
         # t=104.0: still running, but within 10s cooldown -> suppressed
-        evts_suppressed = self.plugin.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=104.0, tracks=[{"track_id": 1}], track_kinematics={1: kin}))
+        evts_suppressed = self.plugin.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=104.0, tracks=[{"track_id": 1, "bbox": [50, 50, 150, 200]}], track_kinematics={1: kin}))
         self.assertEqual(len(evts_suppressed), 0)
 
     def test_06_updated_after_cooldown(self) -> None:
         """After cooldown elapses (t=112.0s > 101.2 + 10.0), emits 'updated' lifecycle with same alertId."""
         kin = make_kinematics(track_id=1, smoothed_velocity_mps=3.5, track_age_s=2.5)
 
-        self.plugin.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=100.0, tracks=[{"track_id": 1}], track_kinematics={1: kin}))
-        evts1 = self.plugin.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=101.2, tracks=[{"track_id": 1}], track_kinematics={1: kin}))
+        self.plugin.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=100.0, tracks=[{"track_id": 1, "bbox": [50, 50, 150, 200]}], track_kinematics={1: kin}))
+        evts1 = self.plugin.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=101.2, tracks=[{"track_id": 1, "bbox": [50, 50, 150, 200]}], track_kinematics={1: kin}))
         self.assertEqual(len(evts1), 1)
         original_alert_id = evts1[0].attributes["alert"]["alertId"]
 
         # Advance past cooldown to t=112.5 (> 101.2 + 10.0s cooldown)
-        evts2 = self.plugin.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=112.5, tracks=[{"track_id": 1}], track_kinematics={1: kin}))
+        evts2 = self.plugin.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=112.5, tracks=[{"track_id": 1, "bbox": [50, 50, 150, 200]}], track_kinematics={1: kin}))
         self.assertEqual(len(evts2), 1)
         self.assertEqual(evts2[0].attributes["alert"]["lifecycle"], "updated")
         self.assertEqual(evts2[0].attributes["alert"]["alertId"], original_alert_id)
@@ -262,8 +262,8 @@ class TestRunningDetectionPlugin(unittest.TestCase):
         """Verifies metric speed (mps) when calibrated, body-height speed (bh) when uncalibrated, and homography warning."""
         # A. Calibrated
         kin_calib = make_kinematics(track_id=1, smoothed_velocity_mps=3.0, smoothed_velocity_bh=1.8, speed_unit="mps")
-        self.plugin.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=100.0, tracks=[{"track_id": 1}], track_kinematics={1: kin_calib}))
-        evts_calib = self.plugin.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=101.2, tracks=[{"track_id": 1}], track_kinematics={1: kin_calib}))
+        self.plugin.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=100.0, tracks=[{"track_id": 1, "bbox": [50, 50, 150, 200]}], track_kinematics={1: kin_calib}))
+        evts_calib = self.plugin.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=101.2, tracks=[{"track_id": 1, "bbox": [50, 50, 150, 200]}], track_kinematics={1: kin_calib}))
         self.assertEqual(len(evts_calib), 1)
         self.assertEqual(evts_calib[0].attributes["speedSource"], "homography")
         self.assertEqual(evts_calib[0].attributes["speedMps"], 3.0)
@@ -275,8 +275,8 @@ class TestRunningDetectionPlugin(unittest.TestCase):
         plugin_uncalib.start()
 
         kin_uncalib = make_kinematics(track_id=2, smoothed_velocity_mps=None, smoothed_velocity_bh=2.0, speed_unit="bh")
-        plugin_uncalib.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=100.0, tracks=[{"track_id": 2}], track_kinematics={2: kin_uncalib}))
-        evts_uncalib = plugin_uncalib.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=101.2, tracks=[{"track_id": 2}], track_kinematics={2: kin_uncalib}))
+        plugin_uncalib.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=100.0, tracks=[{"track_id": 2, "bbox": [50, 50, 150, 200]}], track_kinematics={2: kin_uncalib}))
+        evts_uncalib = plugin_uncalib.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=101.2, tracks=[{"track_id": 2, "bbox": [50, 50, 150, 200]}], track_kinematics={2: kin_uncalib}))
         self.assertEqual(len(evts_uncalib), 1)
         self.assertEqual(evts_uncalib[0].attributes["speedSource"], "body_height")
         self.assertIsNone(evts_uncalib[0].attributes["speedMps"])
@@ -289,8 +289,8 @@ class TestRunningDetectionPlugin(unittest.TestCase):
         plugin_forced.initialize(PluginContext(pipeline_id="p1", camera_id="cam_01", config=forced_cfg))
         plugin_forced.start()
 
-        plugin_forced.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=100.0, tracks=[{"track_id": 3}], track_kinematics={3: kin_uncalib}))
-        evts_forced = plugin_forced.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=101.5, tracks=[{"track_id": 3}], track_kinematics={3: kin_uncalib}))
+        plugin_forced.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=100.0, tracks=[{"track_id": 3, "bbox": [50, 50, 150, 200]}], track_kinematics={3: kin_uncalib}))
+        evts_forced = plugin_forced.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=101.5, tracks=[{"track_id": 3, "bbox": [50, 50, 150, 200]}], track_kinematics={3: kin_uncalib}))
         self.assertEqual(len(evts_forced), 0)
         self.assertTrue(plugin_forced._warned_uncalibrated)
 
@@ -321,8 +321,8 @@ class TestRunningDetectionPlugin(unittest.TestCase):
 
         # A. Empty zones filter -> outside any zone emits alert with zone=None
         kin_outside = make_kinematics(track_id=1, ground_point=(800.0, 800.0), smoothed_velocity_mps=3.5)
-        self.plugin.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=100.0, tracks=[{"track_id": 1}], track_kinematics={1: kin_outside}, zones=[zone_corridor]))
-        evts_all = self.plugin.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=101.2, tracks=[{"track_id": 1}], track_kinematics={1: kin_outside}, zones=[zone_corridor]))
+        self.plugin.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=100.0, tracks=[{"track_id": 1, "bbox": [50, 50, 150, 200]}], track_kinematics={1: kin_outside}, zones=[zone_corridor]))
+        evts_all = self.plugin.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=101.2, tracks=[{"track_id": 1, "bbox": [50, 50, 150, 200]}], track_kinematics={1: kin_outside}, zones=[zone_corridor]))
         self.assertEqual(len(evts_all), 1)
         self.assertIsNone(evts_all[0].attributes["zone"])
 
@@ -333,14 +333,14 @@ class TestRunningDetectionPlugin(unittest.TestCase):
         plugin_filtered.start()
 
         # Track outside corridor -> no alert
-        plugin_filtered.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=100.0, tracks=[{"track_id": 1}], track_kinematics={1: kin_outside}, zones=[zone_corridor]))
-        evts_out = plugin_filtered.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=101.2, tracks=[{"track_id": 1}], track_kinematics={1: kin_outside}, zones=[zone_corridor]))
+        plugin_filtered.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=100.0, tracks=[{"track_id": 1, "bbox": [50, 50, 150, 200]}], track_kinematics={1: kin_outside}, zones=[zone_corridor]))
+        evts_out = plugin_filtered.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=101.2, tracks=[{"track_id": 1, "bbox": [50, 50, 150, 200]}], track_kinematics={1: kin_outside}, zones=[zone_corridor]))
         self.assertEqual(len(evts_out), 0)
 
         # Track inside corridor -> alerts with zone details
         kin_inside = make_kinematics(track_id=2, ground_point=(200.0, 200.0), smoothed_velocity_mps=3.5)
-        plugin_filtered.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=100.0, tracks=[{"track_id": 2}], track_kinematics={2: kin_inside}, zones=[zone_corridor]))
-        evts_in = plugin_filtered.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=101.2, tracks=[{"track_id": 2}], track_kinematics={2: kin_inside}, zones=[zone_corridor]))
+        plugin_filtered.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=100.0, tracks=[{"track_id": 2, "bbox": [50, 50, 150, 200]}], track_kinematics={2: kin_inside}, zones=[zone_corridor]))
+        evts_in = plugin_filtered.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=101.2, tracks=[{"track_id": 2, "bbox": [50, 50, 150, 200]}], track_kinematics={2: kin_inside}, zones=[zone_corridor]))
         self.assertEqual(len(evts_in), 1)
         self.assertIsNotNone(evts_in[0].attributes["zone"])
         self.assertEqual(evts_in[0].attributes["zone"]["zoneId"], "corridor")
@@ -406,8 +406,8 @@ class TestRunningDetectionPlugin(unittest.TestCase):
         st_alice.identity.category = "Alice Wonderland"
         st_alice.identity.recognition_confidence = 0.94
 
-        self.plugin.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=100.0, tracks=[{"track_id": 42}], track_kinematics={42: kin}, human_states={42: st_alice}))
-        evts_alice = self.plugin.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=101.2, tracks=[{"track_id": 42}], track_kinematics={42: kin}, human_states={42: st_alice}))
+        self.plugin.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=100.0, tracks=[{"track_id": 42, "bbox": [50, 50, 150, 200]}], track_kinematics={42: kin}, human_states={42: st_alice}))
+        evts_alice = self.plugin.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=101.2, tracks=[{"track_id": 42, "bbox": [50, 50, 150, 200]}], track_kinematics={42: kin}, human_states={42: st_alice}))
         self.assertEqual(len(evts_alice), 1)
         p_alice = evts_alice[0].attributes["person"]
         self.assertEqual(p_alice["personId"], "P_042")
@@ -419,8 +419,8 @@ class TestRunningDetectionPlugin(unittest.TestCase):
 
         # B. Identity absent (track 99)
         kin99 = make_kinematics(track_id=99, smoothed_velocity_mps=3.5)
-        self.plugin.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=100.0, tracks=[{"track_id": 99}], track_kinematics={99: kin99}))
-        evts_anon = self.plugin.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=101.2, tracks=[{"track_id": 99}], track_kinematics={99: kin99}))
+        self.plugin.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=100.0, tracks=[{"track_id": 99, "bbox": [50, 50, 150, 200]}], track_kinematics={99: kin99}))
+        evts_anon = self.plugin.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=101.2, tracks=[{"track_id": 99, "bbox": [50, 50, 150, 200]}], track_kinematics={99: kin99}))
         self.assertEqual(len(evts_anon), 1)
         p_anon = evts_anon[0].attributes["person"]
         self.assertIsNone(p_anon["personId"])
@@ -435,16 +435,16 @@ class TestRunningDetectionPlugin(unittest.TestCase):
         plugin1 = RunningDetectionPlugin()
         plugin1.initialize(PluginContext(pipeline_id="p1", camera_id="cam_01", config=self.default_cfg))
         plugin1.start()
-        evts1_f1 = plugin1.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=100.0, tracks=[{"track_id": 1}], track_kinematics={1: kin}))
-        evts1_f2 = plugin1.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=101.5, tracks=[{"track_id": 1}], track_kinematics={1: kin}))
+        evts1_f1 = plugin1.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=100.0, tracks=[{"track_id": 1, "bbox": [50, 50, 150, 200]}], track_kinematics={1: kin}))
+        evts1_f2 = plugin1.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=101.5, tracks=[{"track_id": 1, "bbox": [50, 50, 150, 200]}], track_kinematics={1: kin}))
 
         # Run 2: simulate wall-clock delay between frames
         plugin2 = RunningDetectionPlugin()
         plugin2.initialize(PluginContext(pipeline_id="p1", camera_id="cam_01", config=self.default_cfg))
         plugin2.start()
-        evts2_f1 = plugin2.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=100.0, tracks=[{"track_id": 1}], track_kinematics={1: kin}))
+        evts2_f1 = plugin2.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=100.0, tracks=[{"track_id": 1, "bbox": [50, 50, 150, 200]}], track_kinematics={1: kin}))
         time.sleep(0.05)  # Simulate wall clock difference
-        evts2_f2 = plugin2.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=101.5, tracks=[{"track_id": 1}], track_kinematics={1: kin}))
+        evts2_f2 = plugin2.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=101.5, tracks=[{"track_id": 1, "bbox": [50, 50, 150, 200]}], track_kinematics={1: kin}))
 
         self.assertEqual(len(evts1_f1), len(evts2_f1))
         self.assertEqual(len(evts1_f2), len(evts2_f2))
@@ -522,7 +522,7 @@ class TestRunningDetectionPlugin(unittest.TestCase):
         ctx1 = SharedAnalyticsContext(
             camera_id="cam_01",
             timestamp_utc=100.0,
-            tracks=[{"track_id": 1}],
+            tracks=[{"track_id": 1, "bbox": [50, 50, 150, 200]}],
             track_kinematics={1: kin},
             zones=[zone],
             plugin_repository=repo,
@@ -532,7 +532,7 @@ class TestRunningDetectionPlugin(unittest.TestCase):
         ctx2 = SharedAnalyticsContext(
             camera_id="cam_01",
             timestamp_utc=101.5,
-            tracks=[{"track_id": 1}],
+            tracks=[{"track_id": 1, "bbox": [50, 50, 150, 200]}],
             track_kinematics={1: kin},
             zones=[zone],
             plugin_repository=repo,
@@ -837,3 +837,28 @@ class TestRunningDetectionPlugin(unittest.TestCase):
         }
         res = wrapper.wrap(event)
         self.assertEqual(res["timestampUtc"], "2026-05-01T12:00:00.000Z")
+
+    def test_23_running_track_without_bbox_is_skipped(self) -> None:
+        """Proves a running track lacking bbox is skipped (no RUNNING_DETECTED event emitted)."""
+        plugin = RunningDetectionPlugin()
+        plugin.initialize(PluginContext(
+            pipeline_id="pipe_01",
+            camera_id="cam_01",
+            config={
+                "running_detection": {
+                    "enabled": True,
+                    "enabled_alerts": True,
+                    "min_duration_seconds": 0.0,
+                }
+            },
+        ))
+        kin = make_kinematics(track_id=1, smoothed_velocity_mps=4.0, track_age_s=2.0)
+        # Track 1 has NO bbox
+        ctx = SharedAnalyticsContext(
+            camera_id="cam_01",
+            timestamp_utc=100.0,
+            tracks=[{"track_id": 1, "confidence": 0.95}],
+            track_kinematics={1: kin},
+        )
+        evts = plugin.process(ctx)
+        self.assertEqual(len(evts), 0)

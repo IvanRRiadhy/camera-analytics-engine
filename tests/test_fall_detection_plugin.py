@@ -714,6 +714,32 @@ class TestFallDetectionPlugin(unittest.TestCase):
         # 5. Re-key track 2 -> track 3 (already exists): returns False
         self.assertFalse(helper.rekey_episode("rule_01", "cam_01", old_track_id=2, new_track_id=3))
 
+    def test_20_fall_track_without_bbox_emits_null_bounding_box(self) -> None:
+        """Proves a fall alert for a track lacking bbox emits boundingBox None (null in json)."""
+        plugin = self._init_plugin(lying_confirm_seconds=0.1)
+        dummy_frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+
+        # Track enters with valid standing state
+        kps_stand = make_synthetic_keypoints(torso_angle="standing", hip_mid=(500, 500))
+        tracks_stand = [{"track_id": 1, "bbox": [450, 200, 550, 800], "keypoints": kps_stand}]
+        plugin.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=10.0, tracks=tracks_stand, frame=dummy_frame))
+
+        # Clear last_raw_bbox to simulate track state without bbox
+        plugin._track_states[1].last_raw_bbox = None
+
+        # Build fall event via _raise_fall_alert
+        evt = plugin._raise_fall_alert(
+            context=SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=11.0, tracks=[], frame=dummy_frame),
+            st=plugin._track_states[1],
+            cam_id="cam_01",
+            pipeline_id="pipe_01",
+            has_frame_shape=True,
+            fw=1920,
+            fh=1080,
+        )
+        self.assertIsNotNone(evt)
+        self.assertIsNone(evt.bounding_box)
+
 
 def test_fall_detection_startup_visibility(caplog: Any) -> None:
     """Startup visibility test: INFO log line on initialize() with effective flags and thresholds."""
