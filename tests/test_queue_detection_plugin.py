@@ -1295,6 +1295,320 @@ class TestQueueDetectionPluginPhaseC(unittest.TestCase):
         self.assertLessEqual(wait_ms, 86_400_000)
 
 
+class TestQueueDetectionRewriteAndParity(unittest.TestCase):
+    """Characterization parity with committed HEAD and tests for multi-zone rewrite behaviour."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        import importlib.util
+        import subprocess
+        import sys
+        import tempfile
+        from pathlib import Path
+        import pytest
+
+        repo_root = Path(__file__).resolve().parent.parent
+        res = subprocess.run(
+            ["git", "-C", str(repo_root), "show", "5ad300f:plugins/queue_detection/plugin.py"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        if res.returncode != 0:
+            pytest.skip(f"git or commit 5ad300f is unavailable: {res.stderr.strip()}")
+
+        temp_path = Path(tempfile.gettempdir()) / "pinned_5ad300f_queue_plugin.py"
+        temp_path.write_text(res.stdout, encoding="utf-8")
+
+        spec = importlib.util.spec_from_file_location("pinned_queue_5ad300f_mod", str(temp_path))
+        if spec is None or spec.loader is None:
+            pytest.skip("Could not load spec for pinned queue plugin")
+        cls.comm_mod = importlib.util.module_from_spec(spec)
+        sys.modules["pinned_queue_5ad300f_mod"] = cls.comm_mod
+        spec.loader.exec_module(cls.comm_mod)
+
+    def test_30_characterization_committed_vs_working_alerts_off(self) -> None:
+        """(a) Committed vs Working on identical sequence without zone plugin_settings (alerts off)."""
+        zone = SimpleNamespace(
+            zone_id="zone_q1",
+            name="Queue 1",
+            metadata={},
+            contains_point=lambda x, y: 0.0 <= x <= 500.0 and 0.0 <= y <= 500.0,
+        )
+        tracks = [{"track_id": i, "bbox": [50 + i * 20, 50, 100 + i * 20, 150]} for i in range(1, 5)]
+        zone_results = {"zone_counts": {"zone_q1": 4}}
+
+        cfg = {
+            "queue_detection": {
+                "enabled": True,
+                "enabled_alerts": False,
+                "queue_zone_id": "zone_q1",
+            }
+        }
+
+        p_comm = self.comm_mod.QueueDetectionPlugin()
+        p_comm.initialize(PluginContext(pipeline_id="p1", camera_id="c1", config=cfg))
+        p_comm.start()
+
+        from camera_analytics.plugins.queue_detection.plugin import QueueDetectionPlugin as WorkingQueuePlugin
+        p_work = WorkingQueuePlugin()
+        p_work.initialize(PluginContext(pipeline_id="p1", camera_id="c1", config=cfg))
+        p_work.start()
+
+        repo_comm = PluginStateRepository()
+        repo_work = PluginStateRepository()
+
+        ctx_comm = SharedAnalyticsContext(
+            camera_id="c1", timestamp_utc=100.0, tracks=tracks, zones=[zone],
+            zone_results=zone_results, plugin_repository=repo_comm
+        )
+        ctx_work = SharedAnalyticsContext(
+            camera_id="c1", timestamp_utc=100.0, tracks=tracks, zones=[zone],
+            zone_results=zone_results, plugin_repository=repo_work
+        )
+
+        ev_comm = p_comm.process(ctx_comm)
+        ev_work = p_work.process(ctx_work)
+
+        self.assertEqual(len(ev_comm), 0)
+        self.assertEqual(len(ev_work), 0)
+
+        st_comm = repo_comm.get_state("queueDetection", QueueDetectionState)
+        st_work = repo_work.get_state("queueDetection", QueueDetectionState)
+        self.assertEqual(st_comm, st_work)
+        self.assertEqual(repo_comm.get_zone_metrics("queueDetection"), repo_work.get_zone_metrics("queueDetection"))
+
+    def test_31_characterization_committed_vs_working_alerts_on(self) -> None:
+        """(a) Committed vs Working on identical sequence without zone plugin_settings (alerts on)."""
+        zone = SimpleNamespace(
+            zone_id="zone_q1",
+            name="Queue 1",
+            metadata={},
+            contains_point=lambda x, y: 0.0 <= x <= 500.0 and 0.0 <= y <= 500.0,
+        )
+        tracks = [{"track_id": i, "bbox": [50 + i * 20, 50, 100 + i * 20, 150]} for i in range(1, 4)]
+        h_states = {
+            i: make_human_state(track_id=i, kinematics=make_kinematics(track_id=i, ground_point=(100.0, 100.0), smoothed_velocity_mps=0.05))
+            for i in range(1, 4)
+        }
+        spatial_snap = SimpleNamespace(
+            active_zones=[zone],
+            track_states={i: SimpleNamespace(active_zone_ids={"zone_q1"}) for i in range(1, 4)},
+        )
+
+        cfg = {
+            "queue_detection": {
+                "enabled": True,
+                "enabled_alerts": True,
+                "queue_zone_id": "zone_q1",
+                "max_queue_length": 2,
+                "min_stationary_seconds": 0.0,
+                "cooldown_seconds": 30.0,
+            }
+        }
+
+        p_comm = self.comm_mod.QueueDetectionPlugin()
+        p_comm.initialize(PluginContext(pipeline_id="p1", camera_id="c1", config=cfg))
+        p_comm.start()
+
+        from camera_analytics.plugins.queue_detection.plugin import QueueDetectionPlugin as WorkingQueuePlugin
+        p_work = WorkingQueuePlugin()
+        p_work.initialize(PluginContext(pipeline_id="p1", camera_id="c1", config=cfg))
+        p_work.start()
+
+        repo_comm = PluginStateRepository()
+        repo_work = PluginStateRepository()
+
+        ctx_comm = SharedAnalyticsContext(
+            camera_id="c1", timestamp_utc=100.0, tracks=tracks, zones=[zone],
+            human_states=h_states, spatial_snapshot=spatial_snap, plugin_repository=repo_comm
+        )
+        ctx_work = SharedAnalyticsContext(
+            camera_id="c1", timestamp_utc=100.0, tracks=tracks, zones=[zone],
+            human_states=h_states, spatial_snapshot=spatial_snap, plugin_repository=repo_work
+        )
+
+        ev_comm = p_comm.process(ctx_comm)
+        ev_work = p_work.process(ctx_work)
+
+        self.assertEqual(len(ev_comm), 1)
+        self.assertEqual(len(ev_work), 1)
+        self.assertEqual(ev_comm[0].event_type, ev_work[0].event_type)
+        self.assertEqual(ev_comm[0].attributes["queueLength"], ev_work[0].attributes["queueLength"])
+        self.assertEqual(ev_comm[0].attributes["queueLengthThreshold"], ev_work[0].attributes["queueLengthThreshold"])
+
+        st_comm = repo_comm.get_state("queueDetection", QueueDetectionState)
+        st_work = repo_work.get_state("queueDetection", QueueDetectionState)
+        self.assertEqual(st_comm, st_work)
+
+    def test_32_two_zones_with_different_plugin_settings(self) -> None:
+        """(b) Two zones with different plugin_settings: zone_a (thresh 2) alerts, zone_b (thresh 4) does not."""
+        from camera_analytics.plugins.queue_detection.plugin import QueueDetectionPlugin
+
+        za = SimpleNamespace(
+            zone_id="zone_a", name="Cashier A",
+            metadata={"plugin_settings": {"queue_detection": 2}},
+            contains_point=lambda x, y: 0.0 <= x <= 200.0,
+        )
+        zb = SimpleNamespace(
+            zone_id="zone_b", name="Cashier B",
+            metadata={"plugin_settings": {"queue_detection": 4}},
+            contains_point=lambda x, y: 300.0 <= x <= 500.0,
+        )
+
+        # 3 people in zone_a, 3 people in zone_b
+        tracks = (
+            [{"track_id": i, "bbox": [50 + i * 10, 50, 100 + i * 10, 150]} for i in range(1, 4)]
+            + [{"track_id": i, "bbox": [350 + (i - 10) * 10, 50, 400 + (i - 10) * 10, 150]} for i in range(11, 14)]
+        )
+        h_states = {
+            t["track_id"]: make_human_state(
+                track_id=t["track_id"],
+                kinematics=make_kinematics(track_id=t["track_id"], ground_point=(100.0, 100.0), smoothed_velocity_mps=0.05)
+            )
+            for t in tracks
+        }
+        spatial_snap = SimpleNamespace(
+            active_zones=[za, zb],
+            track_states={
+                **{i: SimpleNamespace(active_zone_ids={"zone_a"}) for i in range(1, 4)},
+                **{i: SimpleNamespace(active_zone_ids={"zone_b"}) for i in range(11, 14)},
+            },
+        )
+
+        plugin = QueueDetectionPlugin()
+        plugin.initialize(PluginContext(
+            pipeline_id="p1", camera_id="c1",
+            config={"queue_detection": {"enabled": True, "enabled_alerts": True, "min_stationary_seconds": 0.0}}
+        ))
+        plugin.start()
+
+        ctx = SharedAnalyticsContext(
+            camera_id="c1", timestamp_utc=100.0, tracks=tracks, zones=[za, zb],
+            human_states=h_states, spatial_snapshot=spatial_snap
+        )
+        evts = plugin.process(ctx)
+
+        # Only zone_a should alert (3 > 2), zone_b (3 <= 4) does not
+        self.assertEqual(len(evts), 1)
+        self.assertEqual(evts[0].zone_id, "zone_a")
+        self.assertEqual(evts[0].attributes["queueLengthThreshold"], 2)
+
+    def test_33_zone_value_vs_module_max_queue_length_precedence(self) -> None:
+        """(b) Zone-level plugin_settings wins over module_settings max_queue_length."""
+        from camera_analytics.plugins.queue_detection.plugin import QueueDetectionPlugin
+
+        # Zone sets threshold = 2
+        za = SimpleNamespace(
+            zone_id="zone_a", name="Cashier A",
+            metadata={"plugin_settings": {"queue_detection": 2}},
+            contains_point=lambda x, y: True,
+        )
+        tracks = [{"track_id": i, "bbox": [50 + i * 10, 50, 100 + i * 10, 150]} for i in range(1, 4)]
+        h_states = {
+            i: make_human_state(track_id=i, kinematics=make_kinematics(track_id=i, ground_point=(100.0, 100.0), smoothed_velocity_mps=0.05))
+            for i in range(1, 4)
+        }
+        spatial_snap = SimpleNamespace(
+            active_zones=[za],
+            track_states={i: SimpleNamespace(active_zone_ids={"zone_a"}) for i in range(1, 4)},
+        )
+
+        # Module sets max_queue_length = 5
+        plugin = QueueDetectionPlugin()
+        plugin.initialize(PluginContext(
+            pipeline_id="p1", camera_id="c1",
+            config={"queue_detection": {"enabled": True, "enabled_alerts": True, "queue_zone_id": "zone_a", "max_queue_length": 5, "min_stationary_seconds": 0.0}}
+        ))
+        plugin.start()
+
+        ctx = SharedAnalyticsContext(
+            camera_id="c1", timestamp_utc=100.0, tracks=tracks, zones=[za],
+            human_states=h_states, spatial_snapshot=spatial_snap
+        )
+        evts = plugin.process(ctx)
+
+        # 3 people in zone: > 2 (zone setting), but <= 5 (module setting). Zone setting MUST win!
+        self.assertEqual(len(evts), 1)
+        self.assertEqual(evts[0].attributes["queueLengthThreshold"], 2)
+
+    def test_34_per_zone_clear_and_cooldown_state(self) -> None:
+        """(b) Per-zone clear/cooldown tracking: clearing one zone does not clear the other."""
+        from camera_analytics.plugins.queue_detection.plugin import QueueDetectionPlugin
+
+        za = SimpleNamespace(
+            zone_id="zone_a", name="Cashier A",
+            metadata={"plugin_settings": {"queue_detection": 1}},
+            contains_point=lambda x, y: True,
+        )
+        zb = SimpleNamespace(
+            zone_id="zone_b", name="Cashier B",
+            metadata={"plugin_settings": {"queue_detection": 1}},
+            contains_point=lambda x, y: True,
+        )
+
+        plugin = QueueDetectionPlugin()
+        plugin.initialize(PluginContext(
+            pipeline_id="p1", camera_id="c1",
+            config={"queue_detection": {"enabled": True, "enabled_alerts": True, "clear_seconds": 2.0, "min_stationary_seconds": 0.0}}
+        ))
+        plugin.start()
+
+        # Both zones trigger at t=100.0
+        tracks = [{"track_id": 1, "bbox": [50, 50, 100, 150]}, {"track_id": 2, "bbox": [60, 50, 110, 150]}, {"track_id": 11, "bbox": [300, 50, 350, 150]}, {"track_id": 12, "bbox": [310, 50, 360, 150]}]
+        h_states = {t["track_id"]: make_human_state(track_id=t["track_id"], kinematics=make_kinematics(track_id=t["track_id"], ground_point=(100.0, 100.0), smoothed_velocity_mps=0.05)) for t in tracks}
+        spatial_snap = SimpleNamespace(
+            active_zones=[za, zb],
+            track_states={1: SimpleNamespace(active_zone_ids={"zone_a"}), 2: SimpleNamespace(active_zone_ids={"zone_a"}), 11: SimpleNamespace(active_zone_ids={"zone_b"}), 12: SimpleNamespace(active_zone_ids={"zone_b"})},
+        )
+        ctx1 = SharedAnalyticsContext(camera_id="c1", timestamp_utc=100.0, tracks=tracks, zones=[za, zb], human_states=h_states, spatial_snapshot=spatial_snap)
+        evts1 = plugin.process(ctx1)
+        self.assertEqual(len(evts1), 2)
+
+        # At t=101.0, zone_a empties (below threshold) while zone_b remains full
+        tracks_b_only = [{"track_id": 11, "bbox": [300, 50, 350, 150]}, {"track_id": 12, "bbox": [310, 50, 360, 150]}]
+        spatial_snap_b = SimpleNamespace(
+            active_zones=[za, zb],
+            track_states={11: SimpleNamespace(active_zone_ids={"zone_b"}), 12: SimpleNamespace(active_zone_ids={"zone_b"})},
+        )
+        ctx2 = SharedAnalyticsContext(camera_id="c1", timestamp_utc=101.0, tracks=tracks_b_only, zones=[za, zb], human_states=h_states, spatial_snapshot=spatial_snap_b)
+        plugin.process(ctx2)
+        # zone_a clear timestamp recorded
+        self.assertIsNotNone(plugin._zone_clear_start_ts.get("zone_a"))
+        # zone_b clear timestamp is None
+        self.assertIsNone(plugin._zone_clear_start_ts.get("zone_b"))
+
+    def test_35_bounded_per_zone_state_and_eviction_when_track_disappears(self) -> None:
+        """(b) Bounded per-zone state: when a track disappears, _zone_track_entry for it is evicted."""
+        from camera_analytics.plugins.queue_detection.plugin import QueueDetectionPlugin
+
+        za = SimpleNamespace(
+            zone_id="zone_a", name="Cashier A",
+            metadata={"plugin_settings": {"queue_detection": 1}},
+            contains_point=lambda x, y: True,
+        )
+        plugin = QueueDetectionPlugin()
+        plugin.initialize(PluginContext(
+            pipeline_id="p1", camera_id="c1",
+            config={"queue_detection": {"enabled": True, "enabled_alerts": True, "min_stationary_seconds": 0.0}}
+        ))
+        plugin.start()
+
+        # Track 99 enters zone_a at t=100.0
+        tracks = [{"track_id": 99, "bbox": [50, 50, 100, 150]}]
+        h_states = {99: make_human_state(track_id=99, kinematics=make_kinematics(track_id=99, ground_point=(100.0, 100.0), smoothed_velocity_mps=0.05))}
+        spatial_snap = SimpleNamespace(active_zones=[za], track_states={99: SimpleNamespace(active_zone_ids={"zone_a"})})
+        ctx1 = SharedAnalyticsContext(camera_id="c1", timestamp_utc=100.0, tracks=tracks, zones=[za], human_states=h_states, spatial_snapshot=spatial_snap)
+        plugin.process(ctx1)
+        self.assertIn((99, "zone_a"), plugin._zone_track_entry)
+
+        # Track 99 disappears at t=101.0
+        ctx2 = SharedAnalyticsContext(camera_id="c1", timestamp_utc=101.0, tracks=[], zones=[za], human_states={}, spatial_snapshot=SimpleNamespace(active_zones=[za], track_states={}))
+        plugin.process(ctx2)
+        # Track 99 must be evicted from per-zone entry tracking
+        self.assertNotIn((99, "zone_a"), plugin._zone_track_entry)
+
+
 def test_queue_detection_startup_visibility(caplog: Any) -> None:
     """Startup visibility test: INFO log line on initialize() with effective flags and thresholds."""
     import logging
