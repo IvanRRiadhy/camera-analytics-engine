@@ -14,8 +14,11 @@ from __future__ import annotations
 
 import logging
 import math
+import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Set, Tuple
+
+import numpy as np
 
 from camera_analytics.events.alert_lifecycle import AlertLifecycle, AlertLifecycleHelper
 from camera_analytics.events.models import BaseRuntimeEvent
@@ -80,6 +83,9 @@ class TrackedObject:
     owner_distance_bh: Optional[float] = None
     owner_away_since: Optional[float] = None
     owner_present_since: Optional[float] = None
+    confirmed_owner_info: Optional[Dict[str, Any]] = None
+    confirmed_owner_track_id: Optional[int] = None
+    concurrent_tids_while_present: Set[int] = field(default_factory=set)
 
     # Owner ID switch & grace tracking
     lost_owner_id: Optional[int] = None
@@ -250,6 +256,7 @@ class AbandonedObjectDetectionPlugin(BaseAnalyticsPlugin):
 
         self._abandoned_warning_seconds = warn_s
         self._abandoned_critical_seconds = crit_s
+        self._escalate_severity = self._safe_bool(cfg_dict.get("escalate_severity"), True) if "escalate_severity" in cfg_dict else True
         self._startup_grace_seconds = self._safe_float(cfg_dict.get("startup_grace_seconds"), 60.0, 0.0, 3600.0)
         self._reset_gap_seconds = self._safe_float(cfg_dict.get("reset_gap_seconds"), 30.0, 1.0, 3600.0)
 
@@ -406,6 +413,58 @@ class AbandonedObjectDetectionPlugin(BaseAnalyticsPlugin):
 
         # 8. Update repository state when enabled
         self._update_repository(context)
+
+        # 9. Build active object overlays for viewer
+        active_overlays = []
+        human_states = getattr(context, "human_states", {}) or {}
+        for obj in self._tracked_objects.values():
+            owner_str = "No Owner"
+            target_tid = obj.owner_track_id or getattr(obj, "confirmed_owner_track_id", None)
+            owner_info = None
+            if target_tid is not None:
+                owner_info = extract_person_identity(target_tid, human_states)
+            if not owner_info or (not owner_info.get("personId") and (not owner_info.get("name") or str(owner_info.get("name")).startswith("Person #"))):
+                if getattr(obj, "confirmed_owner_info", None):
+                    owner_info = obj.confirmed_owner_info
+
+            if owner_info:
+                if owner_info.get("personId"):
+                    owner_str = f"{owner_info.get('name', '')} ({owner_info.get('personId')})"
+                elif owner_info.get("name") and not str(owner_info.get("name")).startswith("Person #"):
+                    owner_str = str(owner_info.get("name"))
+                elif target_tid is not None:
+                    owner_str = f"Track #{target_tid}"
+
+            if obj.state == "CANDIDATE":
+                color = (255, 200, 0)  # Cyan
+                label = f"[{obj.class_name}] CANDIDATE"
+            elif obj.state == "STATIONARY":
+                color = (0, 255, 255)  # Yellow
+                label = f"[{obj.class_name}] STATIONARY | Owner: {owner_str}"
+            elif obj.state in ("UNATTENDED", "ABANDONED"):
+                color = (0, 0, 255) if obj.state == "ABANDONED" else (0, 140, 255)
+                dur_s = int(round(now_ts - obj.unattended_since)) if obj.unattended_since else 0
+                label = f"[{obj.class_name}] {obj.state} ({dur_s}s) | Owner: {owner_str}"
+            else:
+                color = (128, 128, 128)
+                label = f"[{obj.class_name}]"
+
+            active_overlays.append({
+                "track_id": 10000 + obj.numeric_id,
+                "bbox": obj.bbox_px,
+                "confidence": obj.confidence,
+                "color_rgb": color,
+                "label": label,
+                "class_name": obj.class_name,
+                "state": obj.state,
+                "owner": owner_str,
+            })
+
+        if not hasattr(context, "metadata") or not isinstance(context.metadata, dict):
+            context.metadata = {}
+        context.metadata["object_boxes"] = active_overlays
+        setattr(context, "object_boxes", active_overlays)
+
         return events
 
     def _process_detection_sample(
@@ -425,6 +484,19 @@ class AbandonedObjectDetectionPlugin(BaseAnalyticsPlugin):
         """Associate detections with tracked objects and handle missed detections."""
         frame_diagonal = math.hypot(fw, fh) if (has_frame_shape and fw > 0 and fh > 0) else 1.0
 
+        # Available zones map
+        available_zones_by_id = {
+            str(getattr(z, "zone_id", getattr(z, "id", ""))): z
+            for z in context_zones
+            if getattr(z, "zone_id", getattr(z, "id", None))
+        }
+
+        # Check exclusion zones unknown IDs warning
+        for ez_id in self._exclusion_zones:
+            if ez_id not in available_zones_by_id and ez_id not in self._warned_unknown_zones:
+                logger.warning("[AbandonedObjectDetection] Unknown exclusion zone ID '%s' in configuration.", ez_id)
+                self._warned_unknown_zones.add(ez_id)
+
         # Filter detections by min size, exclusion zones, and matching zones
         valid_dets = []
         for det in detections:
@@ -439,7 +511,14 @@ class AbandonedObjectDetectionPlugin(BaseAnalyticsPlugin):
             bc_point = ((bx1 + bx2) / 2.0, by2)
 
             # Check exclusion zones
-            if self._exclusion_zones and is_in_exclusion(bc_point, self._exclusion_zones):
+            in_exclusion = False
+            for ez_id in self._exclusion_zones:
+                ez = available_zones_by_id.get(ez_id)
+                if ez is not None:
+                    if is_in_exclusion(bc_point, ez) or self._point_in_zone(bc_point, ez):
+                        in_exclusion = True
+                        break
+            if in_exclusion:
                 continue
 
             # Check matching zones
@@ -639,6 +718,19 @@ class AbandonedObjectDetectionPlugin(BaseAnalyticsPlugin):
                         obj.lost_owner_id = None
                         obj.lost_owner_since = None
 
+                        # Record other tracks present concurrently while owner is present
+                        curr_tids = {p["track_id"] for p in person_info_list}
+                        obj.concurrent_tids_while_present = curr_tids - {obj.owner_track_id}
+
+                        # Lock/update owner identity if face recognition has recognized person
+                        human_states = getattr(context, "human_states", {}) or {}
+                        h_info = extract_person_identity(obj.owner_track_id, human_states)
+                        if h_info.get("personId") or (h_info.get("name") and not str(h_info.get("name")).startswith("Person #")):
+                            obj.confirmed_owner_info = dict(h_info)
+                            obj.confirmed_owner_track_id = obj.owner_track_id
+                        elif obj.confirmed_owner_track_id is None:
+                            obj.confirmed_owner_track_id = obj.owner_track_id
+
                         if dist_bh <= self._owner_distance_bh:
                             # Owner is near
                             obj.owner_away_since = None
@@ -668,12 +760,16 @@ class AbandonedObjectDetectionPlugin(BaseAnalyticsPlugin):
                             obj.lost_owner_id = obj.owner_track_id
                             obj.lost_owner_since = now_ts
 
-                        # Check for ID switch within owner_lost_grace_seconds
+                        # Check for ID switch within owner_lost_grace_seconds (only while in STATIONARY state)
                         adopted = False
-                        if (now_ts - obj.lost_owner_since) <= self._owner_lost_grace_seconds and obj.owner_last_position is not None:
+                        if obj.state == "STATIONARY" and (now_ts - obj.lost_owner_since) <= self._owner_lost_grace_seconds and obj.owner_last_position is not None:
                             thresh_px = self._id_switch_merge_distance * frame_diagonal
                             lx, ly = obj.owner_last_position
+                            concurrent_set = getattr(obj, "concurrent_tids_while_present", set())
                             for p_info in person_info_list:
+                                # Candidate cannot be someone who was already present concurrently with the owner!
+                                if p_info["track_id"] in concurrent_set:
+                                    continue
                                 pcx, pcy = p_info["bottom"]
                                 if math.hypot(pcx - lx, pcy - ly) <= thresh_px:
                                     # ID switch adopted
@@ -746,7 +842,7 @@ class AbandonedObjectDetectionPlugin(BaseAnalyticsPlugin):
                 if obj.unattended_since is not None and self._enabled_alerts:
                     unattended_duration = now_ts - obj.unattended_since
 
-                    # WARNING Alert (OBJECT_UNATTENDED)
+                    # Alert Trigger (OBJECT_UNATTENDED or single OBJECT_ABANDONED when escalation is disabled)
                     if unattended_duration >= self._abandoned_warning_seconds and not obj.alert_raised:
                         z_id_str = str(getattr(obj.matched_zone, "zone_id", getattr(obj.matched_zone, "id", ""))) if obj.matched_zone else None
                         alert_dict = self._alert_helper.evaluate_alert(
@@ -761,7 +857,7 @@ class AbandonedObjectDetectionPlugin(BaseAnalyticsPlugin):
                             obj.alert_raised = True
                             obj.alert_id = str(alert_dict.get("alertId", ""))
                             obj.last_alert_severity = "WARNING"
-                            obj.state = "UNATTENDED"
+                            obj.state = "ABANDONED" if not self._escalate_severity else "UNATTENDED"
                             evt = self._build_event(
                                 context=context,
                                 obj=obj,
@@ -771,15 +867,15 @@ class AbandonedObjectDetectionPlugin(BaseAnalyticsPlugin):
                                 fw=fw,
                                 fh=fh,
                                 severity="WARNING",
-                                status="OBJECT_UNATTENDED",
-                                state="UNATTENDED",
+                                status="OBJECT_ABANDONED" if not self._escalate_severity else "OBJECT_UNATTENDED",
+                                state="ABANDONED" if not self._escalate_severity else "UNATTENDED",
                                 alert_dict=alert_dict,
                                 clear_reason=None,
                             )
                             events.append(evt)
 
-                    # CRITICAL Update (OBJECT_ABANDONED)
-                    elif unattended_duration >= self._abandoned_critical_seconds and obj.alert_raised and not obj.alert_updated:
+                    # CRITICAL Update (OBJECT_ABANDONED) - only when escalate_severity is enabled
+                    elif self._escalate_severity and unattended_duration >= self._abandoned_critical_seconds and obj.alert_raised and not obj.alert_updated:
                         z_id_str = str(getattr(obj.matched_zone, "zone_id", getattr(obj.matched_zone, "id", ""))) if obj.matched_zone else None
                         # Call helper with cooldown_ms=0 for update to bypass interval suppression on severity escalation
                         alert_dict = self._alert_helper.evaluate_alert(
@@ -878,12 +974,24 @@ class AbandonedObjectDetectionPlugin(BaseAnalyticsPlugin):
 
         # Extract owner identity block if owner exists
         owner_payload = None
-        if obj.owner_track_id is not None:
+        owner_summary = "No Owner"
+        target_tid = obj.owner_track_id or getattr(obj, "confirmed_owner_track_id", None)
+        if target_tid is not None:
             owner_payload = extract_person_identity(
-                track_id=obj.owner_track_id,
+                track_id=target_tid,
                 human_states=human_states,
                 track_confidence=1.0,
             )
+            if not owner_payload or (not owner_payload.get("personId") and (not owner_payload.get("name") or str(owner_payload.get("name")).startswith("Person #"))):
+                if getattr(obj, "confirmed_owner_info", None):
+                    owner_payload = dict(obj.confirmed_owner_info)
+
+            if owner_payload and owner_payload.get("personId"):
+                owner_summary = f"{owner_payload.get('name', '')} ({owner_payload.get('personId')})"
+            elif owner_payload and owner_payload.get("name") and not str(owner_payload.get("name")).startswith("Person #"):
+                owner_summary = str(owner_payload.get("name"))
+            else:
+                owner_summary = f"Track #{target_tid}"
 
         # Normalized bounding box
         norm_bbox: Optional[List[float]] = None
@@ -923,10 +1031,12 @@ class AbandonedObjectDetectionPlugin(BaseAnalyticsPlugin):
                 "class": obj.class_name,
                 "confidence": round(float(obj.confidence), 3),
             },
+            "objectType": obj.class_name,
             "stationaryDurationMs": stationary_dur_ms,
             "unattendedDurationMs": unattended_dur_ms,
             "preexisting": bool(obj.preexisting),
             "owner": owner_payload,
+            "ownerSummary": owner_summary,
             "ownerDistanceBh": round(float(obj.owner_distance_bh), 2) if obj.owner_distance_bh is not None else None,
             "zone": zone_payload,
             "alert": alert_sub_dict,
@@ -948,6 +1058,16 @@ class AbandonedObjectDetectionPlugin(BaseAnalyticsPlugin):
         )
         setattr(event, "schema_version", "1.1.0")
         setattr(event, "timestamp_utc", event_time_utc(context))
+
+        # Attach _snapshot_source so snapshot hook can extract full frame and crop
+        frame = getattr(context, "frame", None)
+        if frame is not None and isinstance(frame, np.ndarray) and frame.size > 0:
+            setattr(event, "_snapshot_source", {
+                "frame": frame.copy(),
+                "face_box": None,
+                "box": obj.bbox_px,
+            })
+
         return event
 
     def _update_repository(self, context: Any) -> None:
@@ -956,10 +1076,50 @@ class AbandonedObjectDetectionPlugin(BaseAnalyticsPlugin):
         unattended_count = sum(1 for o in self._tracked_objects.values() if o.state in ("UNATTENDED", "ABANDONED"))
         abandoned_count = sum(1 for o in self._tracked_objects.values() if o.state == "ABANDONED")
 
+        now_ts = float(getattr(context, "timestamp_utc", time.time()))
+        human_states = getattr(context, "human_states", {}) or {}
+
+        objects_list = []
+        for obj in self._tracked_objects.values():
+            owner_payload = None
+            owner_summary = "No Owner"
+            target_tid = obj.owner_track_id or getattr(obj, "confirmed_owner_track_id", None)
+            if target_tid is not None:
+                owner_payload = extract_person_identity(
+                    track_id=target_tid,
+                    human_states=human_states,
+                    track_confidence=1.0,
+                )
+                if not owner_payload or (not owner_payload.get("personId") and (not owner_payload.get("name") or str(owner_payload.get("name")).startswith("Person #"))):
+                    if getattr(obj, "confirmed_owner_info", None):
+                        owner_payload = dict(obj.confirmed_owner_info)
+
+                if owner_payload and owner_payload.get("personId"):
+                    owner_summary = f"{owner_payload.get('name', '')} ({owner_payload.get('personId')})"
+                elif owner_payload and owner_payload.get("name") and not str(owner_payload.get("name")).startswith("Person #"):
+                    owner_summary = str(owner_payload.get("name"))
+                else:
+                    owner_summary = f"Track #{target_tid}"
+
+            stat_s = round(now_ts - obj.stationary_confirmed_ts, 1) if obj.stationary_confirmed_ts else 0.0
+            unatt_s = round(now_ts - obj.unattended_since, 1) if obj.unattended_since else 0.0
+
+            objects_list.append({
+                "objectId": obj.object_id,
+                "type": obj.class_name,
+                "state": obj.state,
+                "confidence": round(float(obj.confidence), 3),
+                "owner": owner_payload,
+                "ownerSummary": owner_summary,
+                "stationaryDurationS": stat_s,
+                "unattendedDurationS": unatt_s,
+            })
+
         repo_payload = {
             "activeObjectCount": active_count,
             "unattendedObjectCount": unattended_count,
             "abandonedObjectCount": abandoned_count,
+            "objects": objects_list,
         }
         if hasattr(context, "plugin_repository") and context.plugin_repository is not None:
             if hasattr(context.plugin_repository, "update_state"):

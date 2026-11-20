@@ -27,6 +27,7 @@ from camera_analytics.analytics.zone_events.snapshot_writer import SnapshotWrite
 from camera_analytics.communication.manager import CommunicationManager
 from camera_analytics.communication.privacy import PrivacyConfig, PrivacyFilter
 from camera_analytics.context.unified_context import SharedAnalyticsContext
+from camera_analytics.core.human.models import HumanState
 from camera_analytics.events.models import BaseRuntimeEvent
 from camera_analytics.models.object_detection import ObjectDetection
 from camera_analytics.plugins.abandoned_object_detection.plugin import (
@@ -1011,6 +1012,363 @@ class TestAbandonedObjectDetectionPlugin(unittest.TestCase):
                     tracks=tracks_far,
                 ))
                 self.assertIn(obj_id, plugin._tracked_objects, "Tracking continues when fresh detections resume")
+
+    def test_23_single_event_when_escalate_severity_false(self) -> None:
+        """23. escalate_severity=False: single event emitted at abandoned_warning_seconds with status OBJECT_ABANDONED, no critical event."""
+        plugin = self._init_plugin(
+            candidate_confirm_seconds=3.0,
+            owner_leave_confirm_seconds=2.0,
+            abandoned_warning_seconds=30.0,
+            abandoned_critical_seconds=120.0,
+            escalate_severity=False,
+        )
+        dummy_frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        dets = [ObjectDetection(class_id=24, class_name="backpack", confidence=0.9, bbox_px=(100.0, 200.0, 200.0, 300.0))]
+        tracks_near = [{"track_id": 1, "bbox": [50.0, 120.0, 250.0, 320.0]}]
+        tracks_far = [{"track_id": 1, "bbox": [1000.0, 120.0, 1200.0, 320.0]}]
+
+        plugin.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=0.0, frame=dummy_frame, object_detections=dets, object_detections_timestamp_utc=0.0, tracks=tracks_near))
+        plugin.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=3.5, frame=dummy_frame, object_detections=dets, object_detections_timestamp_utc=3.5, tracks=tracks_near))
+        plugin.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=4.0, frame=dummy_frame, object_detections=dets, object_detections_timestamp_utc=4.0, tracks=tracks_far))
+        plugin.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=6.0, frame=dummy_frame, object_detections=dets, object_detections_timestamp_utc=6.0, tracks=tracks_far))
+
+        # Warning threshold (6.0 + 30.0 = 36.0): emits single event with status OBJECT_ABANDONED
+        evts = plugin.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=36.0, frame=dummy_frame, object_detections=dets, object_detections_timestamp_utc=36.0, tracks=tracks_far))
+        self.assertEqual(len(evts), 1)
+        self.assertEqual(evts[0].attributes["status"], "OBJECT_ABANDONED")
+        self.assertEqual(evts[0].attributes["state"], "ABANDONED")
+        self.assertIsNotNone(getattr(evts[0], "_snapshot_source", None))
+
+        # At critical threshold (6.0 + 120.0 = 126.0): NO escalation event emitted!
+        evts_crit = plugin.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=130.0, frame=dummy_frame, object_detections=dets, object_detections_timestamp_utc=130.0, tracks=tracks_far))
+        self.assertEqual(len(evts_crit), 0, "Must not emit critical escalation event when escalate_severity is False")
+
+    def test_24_object_boxes_viewer_and_owner_identity_resolution(self) -> None:
+        """24. object_boxes attached to context and rendered by FramePresentationBuilder with FR owner identity."""
+        from camera_analytics.core.human.models import HumanState
+        from camera_analytics.viewer.builder import FramePresentationBuilder
+        from camera_analytics.ingestion.models import IngestedFrame
+        from camera_analytics.models.camera import Camera
+
+        plugin = self._init_plugin(
+            candidate_confirm_seconds=1.0,
+            owner_leave_confirm_seconds=1.0,
+            abandoned_warning_seconds=5.0,
+        )
+        dummy_frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        dets = [ObjectDetection(class_id=24, class_name="backpack", confidence=0.95, bbox_px=(100.0, 200.0, 200.0, 300.0))]
+        tracks_near = [{"track_id": 5, "bbox": [50.0, 120.0, 250.0, 320.0]}]
+
+        h_state = HumanState(track_id=5)
+        h_state.identity.person_id = "P0006"
+        h_state.identity.category = "Alvin Cennanda"
+        h_state.identity.recognition_confidence = 0.88
+        h_state.identity.identity_lock = "LOCKED"
+
+        ctx = SharedAnalyticsContext(
+            camera_id="cam_01",
+            timestamp_utc=0.0,
+            frame=dummy_frame,
+            object_detections=dets,
+            object_detections_timestamp_utc=0.0,
+            tracks=tracks_near,
+            human_states={5: h_state},
+        )
+        plugin.process(ctx)
+
+        # Confirm object_boxes attached
+        self.assertIn("object_boxes", ctx.metadata)
+        obj_boxes = ctx.metadata["object_boxes"]
+        self.assertEqual(len(obj_boxes), 1)
+        self.assertEqual(obj_boxes[0]["class_name"], "backpack")
+        self.assertEqual(obj_boxes[0]["state"], "CANDIDATE")
+
+        # Advance to stationary
+        ctx.timestamp_utc = 2.0
+        ctx.object_detections_timestamp_utc = 2.0
+        plugin.process(ctx)
+        self.assertEqual(ctx.metadata["object_boxes"][0]["state"], "STATIONARY")
+        self.assertIn("Alvin Cennanda (P0006)", ctx.metadata["object_boxes"][0]["label"])
+
+        # Feed to FramePresentationBuilder
+        camera = Camera(camera_id="cam_01", name="Lobby", source="rtsp://dummy")
+        ing_frame = IngestedFrame(pipeline_id="p1", camera_id="cam_01", frame_number=1, timestamp=2.0, read_latency_ms=1.0, image=dummy_frame, width=1280, height=720)
+        pres = FramePresentationBuilder.build(frame=ing_frame, camera=camera, frame_context=ctx)
+        # Should have human box + object box
+        self.assertGreaterEqual(len(pres.boxes), 2)
+        box_labels = [b.label for b in pres.boxes]
+        self.assertTrue(any("backpack" in l and "Alvin Cennanda (P0006)" in l for l in box_labels))
+
+    def test_25_concurrent_person_does_not_adopt_abandoned_bag_and_owner_locked(self) -> None:
+        """25. When owner leaves and a concurrent bystander sits nearby, bystander does NOT adopt ownership; owner identity is locked."""
+        plugin = self._init_plugin(
+            candidate_confirm_seconds=1.0,
+            owner_leave_confirm_seconds=1.0,
+            owner_lost_grace_seconds=1.0,
+            id_switch_merge_distance=0.20,
+        )
+        dummy_frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        dets = [ObjectDetection(class_id=24, class_name="backpack", confidence=0.9, bbox_px=(100.0, 200.0, 200.0, 300.0))]
+
+        # Owner (Track 1 = Ivan Rifqi) and Coworker (Track 2 = Alvin Cenanda) are both present at t=0
+        tracks_both = [
+            {"track_id": 1, "bbox": [50.0, 120.0, 250.0, 320.0]},  # Owner near bag
+            {"track_id": 2, "bbox": [260.0, 120.0, 460.0, 320.0]}, # Coworker sitting at adjacent desk
+        ]
+        h_st_ivan = HumanState(track_id=1)
+        h_st_ivan.identity.person_id = "P0005"
+        h_st_ivan.identity.category = "Ivan Rifqi"
+
+        h_st_alvin = HumanState(track_id=2)
+        h_st_alvin.identity.person_id = "P0006"
+        h_st_alvin.identity.category = "Alvin Cenanda"
+
+        human_states = {1: h_st_ivan, 2: h_st_alvin}
+
+        # Frame 1 at t=0.0: Bag is CANDIDATE, owner is Track 1 (Ivan)
+        ctx1 = SharedAnalyticsContext(
+            camera_id="cam_01", timestamp_utc=0.0, frame=dummy_frame,
+            object_detections=dets, object_detections_timestamp_utc=0.0,
+            tracks=tracks_both, human_states=human_states
+        )
+        plugin.process(ctx1)
+
+        # Frame 2 at t=1.5: Bag is STATIONARY, confirmed owner is Ivan
+        ctx2 = SharedAnalyticsContext(
+            camera_id="cam_01", timestamp_utc=1.5, frame=dummy_frame,
+            object_detections=dets, object_detections_timestamp_utc=1.5,
+            tracks=tracks_both, human_states=human_states
+        )
+        plugin.process(ctx2)
+        obj = list(plugin._tracked_objects.values())[0]
+        self.assertEqual(obj.state, "STATIONARY")
+        self.assertEqual(obj.owner_track_id, 1)
+
+        # Frame 3 at t=3.0: Owner (Track 1) leaves! Only Coworker (Track 2) remains near the desk
+        tracks_only_coworker = [
+            {"track_id": 2, "bbox": [100.0, 120.0, 300.0, 320.0]}, # Coworker moves closer or is nearby
+        ]
+        ctx3 = SharedAnalyticsContext(
+            camera_id="cam_01", timestamp_utc=3.0, frame=dummy_frame,
+            object_detections=dets, object_detections_timestamp_utc=3.0,
+            tracks=tracks_only_coworker, human_states=human_states
+        )
+        plugin.process(ctx3)
+
+        # Advance past owner_lost_grace_seconds (1.0s) -> t=5.0
+        ctx4 = SharedAnalyticsContext(
+            camera_id="cam_01", timestamp_utc=5.0, frame=dummy_frame,
+            object_detections=dets, object_detections_timestamp_utc=5.0,
+            tracks=tracks_only_coworker, human_states=human_states
+        )
+        plugin.process(ctx4)
+
+        # Verify: Ownership MUST NOT have transferred to Track 2 (Alvin Cenanda)!
+        self.assertEqual(obj.state, "UNATTENDED")
+        self.assertNotEqual(obj.owner_track_id, 2)
+        # Viewer label and repository must still identify Ivan Rifqi as the owner who left it
+        self.assertIn("Ivan Rifqi (P0005)", ctx4.metadata["object_boxes"][0]["label"])
+        self.assertNotIn("Alvin Cenanda", ctx4.metadata["object_boxes"][0]["label"])
+
+    def test_26_exclusion_zone_suppresses_candidate_and_alert(self) -> None:
+        """Proves object inside resolved exclusion zone produces no candidate/alert; object outside still alerts."""
+        excl_zone = SimpleNamespace(
+            zone_id="desk_exclusion",
+            name="Excluded Desk",
+            contains_point=lambda x, y: 50.0 <= x <= 300.0 and 50.0 <= y <= 350.0,
+        )
+        plugin = self._init_plugin(
+            exclusion_zones=["desk_exclusion"],
+            startup_grace_seconds=0.0,
+            candidate_confirm_seconds=0.5,
+            abandoned_warning_seconds=1.0,
+            owner_distance_bh=1.0,
+            owner_leave_confirm_seconds=0.5,
+            owner_lost_grace_seconds=0.5,
+        )
+        dummy_frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+
+        # 1. Detection inside exclusion zone (bc_point = (150, 200) inside [50..300, 50..350])
+        dets_inside = [ObjectDetection(class_id=24, class_name="backpack", confidence=0.9, bbox_px=(100.0, 100.0, 200.0, 200.0))]
+        ctx_inside = SharedAnalyticsContext(
+            camera_id="cam_01", timestamp_utc=10.0, frame=dummy_frame,
+            object_detections=dets_inside, object_detections_timestamp_utc=10.0,
+            zones=[excl_zone]
+        )
+        plugin.process(ctx_inside)
+        # Inside exclusion zone: must NOT be tracked
+        self.assertEqual(len(plugin._tracked_objects), 0)
+
+        # 2. Detection outside exclusion zone (bc_point = (450, 500) outside)
+        dets_outside = [ObjectDetection(class_id=24, class_name="backpack", confidence=0.9, bbox_px=(400.0, 400.0, 500.0, 500.0))]
+        ctx_out1 = SharedAnalyticsContext(
+            camera_id="cam_01", timestamp_utc=11.0, frame=dummy_frame,
+            object_detections=dets_outside, object_detections_timestamp_utc=11.0,
+            zones=[excl_zone]
+        )
+        plugin.process(ctx_out1)
+        self.assertEqual(len(plugin._tracked_objects), 1)
+
+    def test_27_unknown_exclusion_zone_id_warns_once_without_crash(self) -> None:
+        """Proves unknown exclusion zone ID warns once and does not crash."""
+        plugin = self._init_plugin(exclusion_zones=["unknown_exclusion_xyz"])
+        dummy_frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        dets = [ObjectDetection(class_id=24, class_name="backpack", confidence=0.9, bbox_px=(100.0, 100.0, 200.0, 200.0))]
+        ctx = SharedAnalyticsContext(
+            camera_id="cam_01", timestamp_utc=10.0, frame=dummy_frame,
+            object_detections=dets, object_detections_timestamp_utc=10.0,
+            zones=[]
+        )
+
+        with self.assertLogs("camera_analytics.plugins.abandoned_object_detection.plugin", level="WARNING") as cm:
+            plugin.process(ctx)
+            # Frame 2 to verify warning is not repeated
+            ctx2 = SharedAnalyticsContext(
+                camera_id="cam_01", timestamp_utc=11.0, frame=dummy_frame,
+                object_detections=dets, object_detections_timestamp_utc=11.0,
+                zones=[]
+            )
+            plugin.process(ctx2)
+            warns = [r.getMessage() for r in cm.records if "unknown_exclusion_xyz" in r.getMessage()]
+            self.assertEqual(len(warns), 1)
+
+    def test_28_exclusion_zone_fails_on_head_and_passes_on_working(self) -> None:
+        """Proves that 5ad300f code fails exclusion (tracks object) while working code excludes properly."""
+        import importlib.util
+        import subprocess
+        import sys
+        import tempfile
+        from pathlib import Path
+        import pytest
+
+        repo_root = Path(__file__).resolve().parent.parent
+        res = subprocess.run(
+            ["git", "-C", str(repo_root), "show", "5ad300f:plugins/abandoned_object_detection/plugin.py"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        if res.returncode != 0:
+            pytest.skip(f"git or commit 5ad300f is unavailable: {res.stderr.strip()}")
+
+        temp_path = Path(tempfile.gettempdir()) / "pinned_5ad300f_abandoned_plugin.py"
+        temp_path.write_text(res.stdout, encoding="utf-8")
+
+        spec = importlib.util.spec_from_file_location("pinned_abandoned_5ad300f_mod", str(temp_path))
+        if spec is None or spec.loader is None:
+            pytest.skip("Could not load spec for pinned abandoned plugin")
+        old_mod = importlib.util.module_from_spec(spec)
+        sys.modules["pinned_abandoned_5ad300f_mod"] = old_mod
+        spec.loader.exec_module(old_mod)
+
+        excl_zone = SimpleNamespace(
+            zone_id="desk_exclusion",
+            name="Excluded Desk",
+            contains_point=lambda x, y: 50.0 <= x <= 300.0 and 50.0 <= y <= 350.0,
+        )
+        dets = [ObjectDetection(class_id=24, class_name="backpack", confidence=0.9, bbox_px=(100.0, 100.0, 200.0, 200.0))]
+        dummy_frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        ctx = SharedAnalyticsContext(
+            camera_id="cam_01", timestamp_utc=10.0, frame=dummy_frame,
+            object_detections=dets, object_detections_timestamp_utc=10.0,
+            zones=[excl_zone]
+        )
+
+        # 1. 5ad300f code: raw string passed to is_in_exclusion -> fails to exclude -> tracked
+        p_old = old_mod.AbandonedObjectDetectionPlugin()
+        p_old.initialize(PluginContext(
+            pipeline_id="pipe_01", camera_id="cam_01",
+            config={"abandoned_object_detection": {"enabled": True, "enabled_alerts": True, "exclusion_zones": ["desk_exclusion"]}}
+        ))
+        p_old.start()
+        p_old.process(ctx)
+        self.assertEqual(len(p_old._tracked_objects), 1, "5ad300f code must fail exclusion and track object")
+
+        # 2. Working code: exclusion resolved via available_zones_by_id -> successfully excluded -> not tracked
+        p_work = self._init_plugin(exclusion_zones=["desk_exclusion"])
+        p_work.process(ctx)
+        self.assertEqual(len(p_work._tracked_objects), 0, "Working code must exclude object from tracking")
+
+    def test_29_viewer_builder_object_boxes_overlay_and_fault_tolerance(self) -> None:
+        """29. viewer/builder.py: object_boxes overlay rendered with expected labels, no crash on missing/malformed entries, unchanged when disabled."""
+        from camera_analytics.viewer.builder import FramePresentationBuilder
+        from camera_analytics.ingestion.models import IngestedFrame
+        from camera_analytics.models.camera import Camera
+
+        camera = Camera(camera_id="cam_01", name="Lobby Cam", source="rtsp://dummy")
+        dummy_img = np.zeros((720, 1280, 3), dtype=np.uint8)
+        frame = IngestedFrame(pipeline_id="p1", camera_id="cam_01", frame_number=1, timestamp=10.0, read_latency_ms=1.0, image=dummy_img, width=1280, height=720)
+
+        # 1. Synthetic metadata with valid object_boxes: boxes drawn with expected labels
+        ctx_valid = SimpleNamespace(
+            metadata={
+                "object_boxes": [
+                    {
+                        "track_id": 101,
+                        "bbox": [100.0, 150.0, 200.0, 250.0],
+                        "label": "backpack [UNATTENDED] Ivan (P0005)",
+                        "confidence": 0.92,
+                        "color_rgb": (0, 140, 255),
+                    }
+                ]
+            }
+        )
+        pres_valid = FramePresentationBuilder.build(frame=frame, camera=camera, frame_context=ctx_valid)
+        self.assertEqual(len(pres_valid.boxes), 1)
+        self.assertEqual(pres_valid.boxes[0].track_id, 101)
+        self.assertEqual(pres_valid.boxes[0].label, "backpack [UNATTENDED] Ivan (P0005)")
+        self.assertEqual(pres_valid.boxes[0].x1, 100)
+        self.assertEqual(pres_valid.boxes[0].y1, 150)
+        self.assertEqual(pres_valid.boxes[0].x2, 200)
+        self.assertEqual(pres_valid.boxes[0].y2, 250)
+        self.assertEqual(pres_valid.boxes[0].confidence, 0.92)
+        self.assertEqual(pres_valid.boxes[0].color_rgb, (0, 140, 255))
+
+        # 2. No crash when object_boxes is missing or frame_context is empty/None
+        ctx_missing_meta = SimpleNamespace(metadata={})
+        pres_missing_meta = FramePresentationBuilder.build(frame=frame, camera=camera, frame_context=ctx_missing_meta)
+        self.assertEqual(len(pres_missing_meta.boxes), 0)
+
+        ctx_no_meta = SimpleNamespace()
+        pres_no_meta = FramePresentationBuilder.build(frame=frame, camera=camera, frame_context=ctx_no_meta)
+        self.assertEqual(len(pres_no_meta.boxes), 0)
+
+        pres_none_ctx = FramePresentationBuilder.build(frame=frame, camera=camera, frame_context=None)
+        self.assertEqual(len(pres_none_ctx.boxes), 0)
+
+        # 3. No crash when object_boxes has malformed entries (non-dict, None, or missing dict fields)
+        ctx_malformed = SimpleNamespace(
+            metadata={
+                "object_boxes": [
+                    "invalid_string_entry",
+                    None,
+                    12345,
+                    {"track_id": 102},  # minimal dict with missing bbox/label/confidence/color
+                ]
+            }
+        )
+        pres_malformed = FramePresentationBuilder.build(frame=frame, camera=camera, frame_context=ctx_malformed)
+        self.assertEqual(len(pres_malformed.boxes), 1)
+        self.assertEqual(pres_malformed.boxes[0].track_id, 102)
+        self.assertEqual(pres_malformed.boxes[0].x1, 0)
+        self.assertEqual(pres_malformed.boxes[0].y1, 0)
+        self.assertEqual(pres_malformed.boxes[0].x2, 0)
+        self.assertEqual(pres_malformed.boxes[0].y2, 0)
+
+        # 4. Unchanged output when plugin is disabled: no object_boxes injected into metadata
+        plugin_disabled = self._init_plugin(enabled=False)
+        ctx_disabled = SharedAnalyticsContext(
+            camera_id="cam_01",
+            timestamp_utc=10.0,
+            frame=dummy_img,
+            object_detections=[ObjectDetection(class_id=24, class_name="backpack", confidence=0.9, bbox_px=(100.0, 100.0, 200.0, 200.0))],
+            object_detections_timestamp_utc=10.0,
+            metadata={},
+        )
+        plugin_disabled.process(ctx_disabled)
+        self.assertNotIn("object_boxes", ctx_disabled.metadata)
+        pres_disabled = FramePresentationBuilder.build(frame=frame, camera=camera, frame_context=ctx_disabled)
+        self.assertEqual(len(pres_disabled.boxes), 0)
 
 
 def test_abandoned_object_startup_visibility(caplog: Any) -> None:

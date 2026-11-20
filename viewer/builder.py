@@ -271,6 +271,33 @@ class FramePresentationBuilder:
                 elif isinstance(p, PresentedPlateBox):
                     plate_boxes.append(p)
 
+        # Extract Object Detection / Abandoned Object View Models if present
+        obj_boxes = []
+        if frame_context is not None:
+            if hasattr(frame_context, "metadata") and isinstance(frame_context.metadata, dict):
+                obj_boxes = frame_context.metadata.get("object_boxes", [])
+            if not obj_boxes and hasattr(frame_context, "object_boxes"):
+                obj_boxes = getattr(frame_context, "object_boxes", [])
+
+        if obj_boxes:
+            for ob in obj_boxes:
+                if isinstance(ob, dict):
+                    bx = ob.get("bbox", [0, 0, 0, 0])
+                    boxes.append(
+                        PresentedBox(
+                            track_id=int(ob.get("track_id", 0)),
+                            x1=int(round(bx[0])),
+                            y1=int(round(bx[1])),
+                            x2=int(round(bx[2])),
+                            y2=int(round(bx[3])),
+                            confidence=float(ob.get("confidence", 0.8)),
+                            color_rgb=tuple(ob.get("color_rgb", (0, 140, 255))),
+                            label=str(ob.get("label", "")),
+                        )
+                    )
+                elif isinstance(ob, PresentedBox):
+                    boxes.append(ob)
+
         return FramePresentation(
             camera_id=camera.camera_id,
             camera_name=camera.name,
