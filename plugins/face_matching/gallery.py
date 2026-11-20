@@ -288,6 +288,18 @@ class FaceGallery:
                     logger.warning("[FaceGallery] Rejected image for '%s' (%s): %s", p_id, img_path.name, reason)
                     continue
 
+                # Auto-downscale oversized enrollment images (e.g. 20MP/4K smartphone photos)
+                # so face scale does not exceed YuNet's internal receptive field
+                img_h, img_w = frame.shape[:2]
+                max_dim = max(img_h, img_w)
+                if max_dim > 1600:
+                    scale = 1600.0 / max_dim
+                    frame = cv2.resize(
+                        frame,
+                        (int(round(img_w * scale)), int(round(img_h * scale))),
+                        interpolation=cv2.INTER_AREA,
+                    )
+
                 # Validation 1: Exactly one face detected
                 faces = detector.detect(frame)
                 if len(faces) == 0:

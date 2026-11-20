@@ -149,6 +149,39 @@ class TestFaceGallery(unittest.TestCase):
         self.assertEqual(detector.detect.call_count, 0)
         self.assertEqual(embedder.embed.call_count, 0)
 
+    def test_gallery_downscale_oversized_images(self):
+        """Proves images larger than 1600px are downscaled preserving aspect ratio to max side 1600, while smaller images are untouched."""
+        import cv2
+
+        # 1. Create large image: 2400 wide x 1800 high (> 1600)
+        large_img = np.full((1800, 2400, 3), fill_value=128, dtype=np.uint8)
+        large_path = os.path.join(self.test_dir, "P0001_large.jpg")
+        cv2.imwrite(large_path, large_img)
+
+        # 2. Create small image: 800 wide x 600 high (<= 1600)
+        small_img = np.full((600, 800, 3), fill_value=128, dtype=np.uint8)
+        small_path = os.path.join(self.test_dir, "P0002_small.jpg")
+        cv2.imwrite(small_path, small_img)
+
+        detected_shapes = []
+        def fake_detect(frame):
+            detected_shapes.append(frame.shape)
+            return [FaceDetection((10, 10, 90, 90), [(20, 20), (40, 20), (30, 30), (25, 45), (35, 45)], 0.95)]
+
+        detector = MagicMock()
+        detector.detect.side_effect = fake_detect
+        embedder = MagicMock()
+        v = np.ones(128, dtype=np.float32)
+        embedder.embed.return_value = v / np.linalg.norm(v)
+
+        gallery = FaceGallery.load(self.test_dir, detector, embedder, cache_dir=self.cache_dir)
+        self.assertEqual(len(detected_shapes), 2)
+
+        # Large image (1800, 2400) -> scale = 1600/2400 -> height 1200, width 1600
+        # Small image (600, 800) -> untouched: (600, 800)
+        self.assertIn((1200, 1600, 3), detected_shapes)
+        self.assertIn((600, 800, 3), detected_shapes)
+
     def test_gallery_person_level_top2_ignores_same_person(self):
         # Person A has 2 embeddings (v1 and slightly rotated v2)
         v1 = np.zeros(128, dtype=np.float32)
