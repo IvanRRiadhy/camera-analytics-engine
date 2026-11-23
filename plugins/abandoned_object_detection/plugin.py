@@ -125,6 +125,7 @@ class AbandonedObjectDetectionPlugin(BaseAnalyticsPlugin):
 
         self._iou_match_threshold = 0.5
         self._stationary_iou_threshold = 0.7
+        self._stationary_center_shift_ratio = 0.35
         self._candidate_confirm_seconds = 3.0
         self._min_object_size_normalized = 0.02
         self._new_object_min_confidence = 0.45
@@ -235,6 +236,7 @@ class AbandonedObjectDetectionPlugin(BaseAnalyticsPlugin):
 
         self._iou_match_threshold = self._safe_float(cfg_dict.get("iou_match_threshold"), 0.5, 0.05, 0.99)
         self._stationary_iou_threshold = self._safe_float(cfg_dict.get("stationary_iou_threshold"), 0.7, 0.1, 0.99)
+        self._stationary_center_shift_ratio = self._safe_float(cfg_dict.get("stationary_center_shift_ratio"), 0.35, 0.0, 1.0)
         self._candidate_confirm_seconds = self._safe_float(cfg_dict.get("candidate_confirm_seconds"), 3.0, 0.1, 60.0)
         self._min_object_size_normalized = self._safe_float(cfg_dict.get("min_object_size_normalized"), 0.02, 0.001, 0.5)
         self._max_tracked_objects = self._safe_int(cfg_dict.get("max_tracked_objects"), 32, 1, 512)
@@ -612,9 +614,22 @@ class AbandonedObjectDetectionPlugin(BaseAnalyticsPlugin):
                 obj.matched_zone = d_info["matched_zone"]
                 obj.someone_near_while_missing = False
 
-                # Stationary anchor IoU evaluation
+                # Stationary anchor IoU / center shift evaluation
                 anchor_iou = compute_iou(obj.bbox_px, obj.anchor_bbox_px)
-                if anchor_iou >= self._stationary_iou_threshold:
+                is_stationary = anchor_iou >= self._stationary_iou_threshold
+                if not is_stationary and self._stationary_center_shift_ratio > 0.0:
+                    ax1, ay1, ax2, ay2 = obj.anchor_bbox_px
+                    bx1, by1, bx2, by2 = obj.bbox_px
+                    anc_cx = (ax1 + ax2) / 2.0
+                    anc_cy = (ay1 + ay2) / 2.0
+                    det_cx = (bx1 + bx2) / 2.0
+                    det_cy = (by1 + by2) / 2.0
+                    center_dist = math.hypot(det_cx - anc_cx, det_cy - anc_cy)
+                    anchor_max_side = max(ax2 - ax1, ay2 - ay1)
+                    if center_dist <= self._stationary_center_shift_ratio * anchor_max_side:
+                        is_stationary = True
+
+                if is_stationary:
                     if obj.stationary_since is None:
                         obj.stationary_since = sample_ts
                     elif obj.state == "CANDIDATE":
