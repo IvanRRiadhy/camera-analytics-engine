@@ -109,6 +109,10 @@ class AbandonedObjectDetectionPlugin(BaseAnalyticsPlugin):
     Monitors stationary items (backpack, handbag, suitcase), tracks owner proximity,
     handles owner leave/return confirmation windows, startup grace, and emits
     schema 1.1.0 compliant security alert events.
+
+    Configuration Keys:
+        new_object_min_confidence: minimum detection confidence (0.0-1.0, default 0.45)
+            required to spawn a new tracked object.
     """
 
     def __init__(self, name: str = "Abandoned Object Detection", **kwargs: Any) -> None:
@@ -123,6 +127,7 @@ class AbandonedObjectDetectionPlugin(BaseAnalyticsPlugin):
         self._stationary_iou_threshold = 0.7
         self._candidate_confirm_seconds = 3.0
         self._min_object_size_normalized = 0.02
+        self._new_object_min_confidence = 0.45
         self._max_tracked_objects = 32
         self._missed_detection_tolerance_seconds = 10.0
         self._max_result_age_seconds = 5.0
@@ -260,11 +265,31 @@ class AbandonedObjectDetectionPlugin(BaseAnalyticsPlugin):
         self._startup_grace_seconds = self._safe_float(cfg_dict.get("startup_grace_seconds"), 60.0, 0.0, 3600.0)
         self._reset_gap_seconds = self._safe_float(cfg_dict.get("reset_gap_seconds"), 30.0, 1.0, 3600.0)
 
+        # new_object_min_confidence: float, default 0.45, valid range 0.0-1.0
+        if "new_object_min_confidence" in cfg_dict:
+            raw_new_conf = cfg_dict.get("new_object_min_confidence")
+            try:
+                if raw_new_conf is None:
+                    raise ValueError("new_object_min_confidence cannot be None")
+                parsed_conf = float(raw_new_conf)
+                if math.isnan(parsed_conf) or math.isinf(parsed_conf) or not (0.0 <= parsed_conf <= 1.0):
+                    raise ValueError(f"new_object_min_confidence out of bounds [0.0, 1.0]: {parsed_conf}")
+                self._new_object_min_confidence = parsed_conf
+            except (ValueError, TypeError) as exc:
+                logger.warning(
+                    "[AbandonedObjectDetection] Invalid new_object_min_confidence (%r); falling back to default (0.45): %s",
+                    raw_new_conf,
+                    exc,
+                )
+                self._new_object_min_confidence = 0.45
+        else:
+            self._new_object_min_confidence = 0.45
+
         self._alert_helper = AlertLifecycleHelper(default_cooldown_ms=30000)
         eff_alerts = bool(self._enabled and self._enabled_alerts)
         det_interval_s = self._safe_float(cfg_dict.get("detector_interval_seconds"), 1.0, 0.2, 10.0)
         logger.info(
-            "[Plugin:%s] Initialized (enabled=%s, enabled_alerts=%s, effective_alerts=%s, rule_id=%s, detector_interval_seconds=%.1f, second_detector_requested=%s, warning=%.1fs, critical=%.1fs)",
+            "[Plugin:%s] Initialized (enabled=%s, enabled_alerts=%s, effective_alerts=%s, rule_id=%s, detector_interval_seconds=%.1f, second_detector_requested=%s, warning=%.1fs, critical=%.1fs, new_object_min_confidence=%.2f)",
             self.name,
             self._enabled,
             self._enabled_alerts,
@@ -274,6 +299,7 @@ class AbandonedObjectDetectionPlugin(BaseAnalyticsPlugin):
             eff_alerts,
             self._abandoned_warning_seconds,
             self._abandoned_critical_seconds,
+            self._new_object_min_confidence,
         )
 
     def shutdown(self) -> None:
@@ -611,6 +637,8 @@ class AbandonedObjectDetectionPlugin(BaseAnalyticsPlugin):
         # Spawn new tracked objects from unmatched detections
         for d_idx, d_info in enumerate(valid_dets):
             if d_idx not in matched_det_indices:
+                if d_info["confidence"] < self._new_object_min_confidence:
+                    continue
                 obj_id = f"obj_{self._next_object_num}"
                 numeric_id = self._next_object_num
                 self._next_object_num += 1

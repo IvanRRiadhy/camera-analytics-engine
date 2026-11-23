@@ -1370,6 +1370,150 @@ class TestAbandonedObjectDetectionPlugin(unittest.TestCase):
         pres_disabled = FramePresentationBuilder.build(frame=frame, camera=camera, frame_context=ctx_disabled)
         self.assertEqual(len(pres_disabled.boxes), 0)
 
+    def test_30_hysteresis_orphan_low_conf_never_creates_or_alerts(self) -> None:
+        """30. Synthetic test 1: a stationary orphan detection at 0.32 never creates an object and never alerts (run 120 s, startup_grace_seconds 0, warning 5)."""
+        dummy_img = np.zeros((1000, 1000, 3), dtype=np.uint8)
+        for base_ts in (0.0, 1785214800.0):
+            with self.subTest(base_ts=base_ts):
+                plugin = self._init_plugin(
+                    startup_grace_seconds=0.0,
+                    abandoned_warning_seconds=5.0,
+                    new_object_min_confidence=0.45,
+                )
+                for sec in range(121):
+                    t = base_ts + float(sec)
+                    ctx = SharedAnalyticsContext(
+                        camera_id="cam_01",
+                        timestamp_utc=t,
+                        frame=dummy_img,
+                        object_detections=[
+                            ObjectDetection(
+                                class_id=24,
+                                class_name="backpack",
+                                confidence=0.32,
+                                bbox_px=(100.0, 100.0, 200.0, 200.0),
+                            )
+                        ],
+                        object_detections_timestamp_utc=t,
+                        metadata={},
+                    )
+                    events = plugin.process(ctx)
+                    self.assertEqual(len(plugin._tracked_objects), 0)
+                    self.assertEqual(len(events), 0)
+
+    def test_31_hysteresis_matched_low_conf_updates_and_alerts(self) -> None:
+        """31. Synthetic test 2: a real bag created at 0.52, then detected at 0.33/0.34/none/0.32 alternating, stays one object with constant object_id and alerts."""
+        dummy_img = np.zeros((1000, 1000, 3), dtype=np.uint8)
+        conf_pattern = [0.33, 0.34, None, 0.32]
+        for base_ts in (0.0, 1785214800.0):
+            with self.subTest(base_ts=base_ts):
+                plugin = self._init_plugin(
+                    startup_grace_seconds=0.0,
+                    candidate_confirm_seconds=3.0,
+                    abandoned_warning_seconds=5.0,
+                    missed_detection_tolerance_seconds=10.0,
+                    new_object_min_confidence=0.45,
+                )
+                # t = 0: initial creation at 0.52
+                t0 = base_ts
+                ctx0 = SharedAnalyticsContext(
+                    camera_id="cam_01",
+                    timestamp_utc=t0,
+                    frame=dummy_img,
+                    object_detections=[
+                        ObjectDetection(
+                            class_id=24,
+                            class_name="backpack",
+                            confidence=0.52,
+                            bbox_px=(100.0, 100.0, 200.0, 200.0),
+                        )
+                    ],
+                    object_detections_timestamp_utc=t0,
+                    metadata={},
+                )
+                plugin.process(ctx0)
+                self.assertEqual(len(plugin._tracked_objects), 1)
+                obj_id = list(plugin._tracked_objects.keys())[0]
+                self.assertEqual(obj_id, "obj_1")
+
+                # t = 1..15: alternating confidences (0.33, 0.34, None, 0.32)
+                alert_events: List[BaseRuntimeEvent] = []
+                for sec in range(1, 16):
+                    t = base_ts + float(sec)
+                    c = conf_pattern[(sec - 1) % len(conf_pattern)]
+                    dets = []
+                    if c is not None:
+                        dets.append(
+                            ObjectDetection(
+                                class_id=24,
+                                class_name="backpack",
+                                confidence=c,
+                                bbox_px=(100.0, 100.0, 200.0, 200.0),
+                            )
+                        )
+                    ctx = SharedAnalyticsContext(
+                        camera_id="cam_01",
+                        timestamp_utc=t,
+                        frame=dummy_img,
+                        object_detections=dets,
+                        object_detections_timestamp_utc=t,
+                        metadata={},
+                    )
+                    evts = plugin.process(ctx)
+                    # Must stay exactly one object with the exact same object_id
+                    self.assertEqual(len(plugin._tracked_objects), 1)
+                    self.assertIn("obj_1", plugin._tracked_objects)
+                    self.assertEqual(plugin._tracked_objects["obj_1"].object_id, "obj_1")
+                    if evts:
+                        alert_events.extend(evts)
+
+                # Expected alert at t >= 8.0 s (candidate_confirm 3.0s + warning 5.0s = 8.0s)
+                self.assertGreaterEqual(len(alert_events), 1)
+                alert_evt = alert_events[0]
+                self.assertEqual(alert_evt.event_type, "ABANDONED_OBJECT_ALERT")
+                self.assertEqual(alert_evt.attributes.get("objectId"), "obj_1")
+
+    def test_32_hysteresis_unmatched_detection_below_threshold_creates_nothing(self) -> None:
+        """32. Synthetic test 3: a detection at 0.43 that does not match any object creates nothing."""
+        dummy_img = np.zeros((1000, 1000, 3), dtype=np.uint8)
+        for base_ts in (0.0, 1785214800.0):
+            with self.subTest(base_ts=base_ts):
+                plugin = self._init_plugin(new_object_min_confidence=0.45)
+                ctx = SharedAnalyticsContext(
+                    camera_id="cam_01",
+                    timestamp_utc=base_ts,
+                    frame=dummy_img,
+                    object_detections=[
+                        ObjectDetection(
+                            class_id=24,
+                            class_name="backpack",
+                            confidence=0.43,
+                            bbox_px=(100.0, 100.0, 200.0, 200.0),
+                        )
+                    ],
+                    object_detections_timestamp_utc=base_ts,
+                    metadata={},
+                )
+                plugin.process(ctx)
+                self.assertEqual(len(plugin._tracked_objects), 0)
+
+    def test_33_hysteresis_config_default_and_invalid_values(self) -> None:
+        """33. Synthetic test 4: default value and invalid/null values (never raise, fall back to 0.45 with one warning)."""
+        # 1. Default value when omitted
+        p_default = AbandonedObjectDetectionPlugin()
+        p_default.initialize(PluginContext(pipeline_id="p1", camera_id="c1", config={"abandoned_object_detection": {"enabled": True}}))
+        self.assertEqual(p_default._new_object_min_confidence, 0.45)
+
+        # 2. Invalid and null values: None, negative, out of bounds (>1.0), malformed string, nan
+        invalid_values = [None, -0.1, 1.5, "invalid_val", float("nan"), [0.5]]
+        for val in invalid_values:
+            with self.subTest(val=val):
+                p = AbandonedObjectDetectionPlugin()
+                with self.assertLogs("camera_analytics.plugins.abandoned_object_detection.plugin", level="WARNING") as cm:
+                    p.initialize(PluginContext(pipeline_id="p1", camera_id="c1", config={"abandoned_object_detection": {"enabled": True, "new_object_min_confidence": val}}))
+                self.assertEqual(p._new_object_min_confidence, 0.45)
+                self.assertTrue(any("Invalid new_object_min_confidence" in rec.getMessage() for rec in cm.records))
+
 
 def test_abandoned_object_startup_visibility(caplog: Any) -> None:
     """Startup visibility test: INFO log line on initialize() with effective flags and thresholds."""
