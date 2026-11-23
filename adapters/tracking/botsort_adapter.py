@@ -388,35 +388,45 @@ class BoTSORTAdapter(TrackerPort):
     # --- Fallback Association ---
 
     def _track_fallback(self, detections: list[Detection]) -> list[TrackerResult]:
-        """IoU + Nearest-neighbor greedy data association fallback."""
+        """IoU + Global greedy data association fallback."""
         results: list[TrackerResult] = []
+        active_tracks = self._tracks_active
+
+        # Build candidate pairs that pass the IoU gate
+        candidates: list[tuple[float, int, int]] = []
+        for t_idx, track in enumerate(active_tracks):
+            track_bbox = track.last_detection.bbox
+            for d_idx, det in enumerate(detections):
+                iou_val = track_bbox.iou(det.bbox)
+                if iou_val > (1.0 - self._match_thresh):
+                    candidates.append((iou_val, t_idx, d_idx))
+
+        # Global greedy sort: IoU descending, track order ascending, detection index ascending
+        candidates.sort(key=lambda c: (-c[0], c[1], c[2]))
+
+        matched_tracks: dict[int, int] = {}
+        used_track_indices: set[int] = set()
         used_det_indices: set[int] = set()
 
-        for track in self._tracks_active:
-            best_idx: Optional[int] = None
-            best_dist = self._match_thresh
+        for iou_val, t_idx, d_idx in candidates:
+            if t_idx in used_track_indices or d_idx in used_det_indices:
+                continue
+            used_track_indices.add(t_idx)
+            used_det_indices.add(d_idx)
+            matched_tracks[t_idx] = d_idx
 
-            track_bbox = track.last_detection.bbox
-
-            for i, det in enumerate(detections):
-                if i in used_det_indices:
-                    continue
-
-                iou_val = track_bbox.iou(det.bbox)
-                if iou_val > (1.0 - best_dist):
-                    best_dist = 1.0 - iou_val
-                    best_idx = i
-
-            if best_idx is not None:
-                used_det_indices.add(best_idx)
-                track.last_detection = detections[best_idx]
+        # Matched tracks in _tracks_active order first; update miss_count for unmatched
+        for t_idx, track in enumerate(active_tracks):
+            if t_idx in matched_tracks:
+                d_idx = matched_tracks[t_idx]
+                track.last_detection = detections[d_idx]
                 track.miss_count = 0
 
                 logger.debug("Track Re-associated (fallback): ID #%d", track.track_id)
                 results.append(
                     TrackerResult(
                         track_id=track.track_id,
-                        detection=detections[best_idx],
+                        detection=detections[d_idx],
                         is_new=False,
                     )
                 )
