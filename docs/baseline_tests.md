@@ -66,3 +66,4 @@ These 18 failures are pre-existing in MiVOLO/TorchScript dependencies, zone engi
 
 ## 5. Pass Criterion
 Zero new failures beyond the 18 listed above; zero new collection errors beyond the 5 listed above. Current official suite status: 18 failed, 760 passed, 1 skipped, 5 collection errors.
+18 failed, 768 passed, 1 skipped, 5 errors, dengan Abandoned 35 dan retensi 4
