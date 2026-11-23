@@ -7,6 +7,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import glob
 import hashlib
 import logging
 from pathlib import Path
@@ -399,7 +400,10 @@ class SnapshotWriter:
     def enforce_retention(self) -> None:
         """Purge old snapshot files by age (snapshot_keep_days) and total disk quota (snapshot_max_total_mb)."""
         pattern = self.config.snapshot_dir.replace("{date}", "*")
-        dir_glob = list(self.base_dir.glob(pattern))
+        if Path(pattern).is_absolute():
+            dir_glob = [Path(p) for p in glob.glob(pattern)]
+        else:
+            dir_glob = list(self.base_dir.glob(pattern))
         if not dir_glob:
             return
 
