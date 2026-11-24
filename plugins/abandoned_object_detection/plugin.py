@@ -836,19 +836,20 @@ class AbandonedObjectDetectionPlugin(BaseAnalyticsPlugin):
 
                 # Case B: Orphan (owner is None)
                 else:
-                    # Check if any person is claiming the orphan
+                    # Check if any person is claiming the orphan (non-alerted only)
                     nearest_tid = None
                     min_dist_bh = None
                     nearest_pos = None
-                    for p_info in person_info_list:
-                        p_cx, p_cy = p_info["bottom"]
-                        d_px = math.hypot(obj_cx - p_cx, obj_cy - p_cy)
-                        d_bh = d_px / p_info["h"]
-                        if d_bh <= self._owner_distance_bh:
-                            if min_dist_bh is None or d_bh < min_dist_bh:
-                                min_dist_bh = d_bh
-                                nearest_tid = p_info["track_id"]
-                                nearest_pos = p_info["bottom"]
+                    if not obj.alert_raised:
+                        for p_info in person_info_list:
+                            p_cx, p_cy = p_info["bottom"]
+                            d_px = math.hypot(obj_cx - p_cx, obj_cy - p_cy)
+                            d_bh = d_px / p_info["h"]
+                            if d_bh <= self._owner_distance_bh:
+                                if min_dist_bh is None or d_bh < min_dist_bh:
+                                    min_dist_bh = d_bh
+                                    nearest_tid = p_info["track_id"]
+                                    nearest_pos = p_info["bottom"]
 
                     if nearest_tid is not None:
                         if obj.owner_present_since is None:

@@ -502,12 +502,11 @@ class TestAbandonedObjectDetectionPlugin(unittest.TestCase):
                 # Orphan claim: person 1 arrives near bag at 95.0s
                 tracks_claimer = [{"track_id": 1, "bbox": [50.0, 120.0, 250.0, 320.0]}]
                 plugin.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=base_ts + 95.0, frame=dummy_frame, object_detections=dets, object_detections_timestamp_utc=base_ts + 95.0, tracks=tracks_claimer))
-                # At 97.0s (2.0s confirmed): alert clears and person 1 becomes owner
+                # At 97.0s (2.0s confirmed): alert stays active and person 1 does NOT claim alerted orphan
                 evts_claim = plugin.process(SharedAnalyticsContext(camera_id="cam_01", timestamp_utc=base_ts + 97.0, frame=dummy_frame, object_detections=dets, object_detections_timestamp_utc=base_ts + 97.0, tracks=tracks_claimer))
-                self.assertEqual(len(evts_claim), 1)
-                self.assertEqual(evts_claim[0].attributes["status"], "OBJECT_CLEARED")
-                self.assertEqual(evts_claim[0].attributes["clearReason"], "ownerReturned")
-                self.assertEqual(obj.owner_track_id, 1)
+                self.assertEqual(len(evts_claim), 0)
+                self.assertTrue(obj.alert_raised)
+                self.assertIsNone(obj.owner_track_id)
 
     def test_11_restart_reconnect_resets_grace(self) -> None:
         """11. Restart/reconnect: timestamp backwards or jumps > reset_gap_seconds -> state cleared, grace restarts."""
