@@ -156,6 +156,7 @@ class AbandonedObjectDetectionPlugin(BaseAnalyticsPlugin):
         self._new_object_min_confidence = 0.45
         self._max_tracked_objects = 32
         self._missed_detection_tolerance_seconds = 10.0
+        self._missed_near_tolerance_seconds = 3.0
         self._max_result_age_seconds = 5.0
         self._owner_distance_bh = 1.5
         self._owner_return_confirm_seconds = 2.0
@@ -271,6 +272,7 @@ class AbandonedObjectDetectionPlugin(BaseAnalyticsPlugin):
         self._min_object_size_normalized = self._safe_float(cfg_dict.get("min_object_size_normalized"), 0.02, 0.001, 0.5)
         self._max_tracked_objects = self._safe_int(cfg_dict.get("max_tracked_objects"), 32, 1, 512)
         self._missed_detection_tolerance_seconds = self._safe_float(cfg_dict.get("missed_detection_tolerance_seconds"), 10.0, 0.5, 300.0)
+        self._missed_near_tolerance_seconds = self._safe_float(cfg_dict.get("missed_near_tolerance_seconds"), 3.0, 0.0, 60.0)
         self._max_result_age_seconds = self._safe_float(cfg_dict.get("max_result_age_seconds"), 5.0, 0.5, 60.0)
         self._owner_distance_bh = self._safe_float(cfg_dict.get("owner_distance_bh"), 1.5, 0.2, 10.0)
         self._owner_return_confirm_seconds = self._safe_float(cfg_dict.get("owner_return_confirm_seconds"), 2.0, 0.1, 60.0)
@@ -742,7 +744,10 @@ class AbandonedObjectDetectionPlugin(BaseAnalyticsPlugin):
         missed_ids = [oid for oid in self._tracked_objects.keys() if oid not in matched_obj_ids]
         for oid in missed_ids:
             obj = self._tracked_objects[oid]
-            if (sample_ts - obj.last_seen_ts) > self._missed_detection_tolerance_seconds:
+            effective_tolerance = self._missed_detection_tolerance_seconds
+            if self._missed_near_tolerance_seconds > 0.0 and obj.someone_near_while_missing:
+                effective_tolerance = min(self._missed_detection_tolerance_seconds, self._missed_near_tolerance_seconds)
+            if (sample_ts - obj.last_seen_ts) > effective_tolerance:
                 # Disappeared beyond tolerance
                 self._tracked_objects.pop(oid, None)
                 if obj.alert_raised:
