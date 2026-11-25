@@ -57,6 +57,30 @@ def compute_iou(box_a: list[float] | tuple[float, float, float, float],
     return inter_area / union_area
 
 
+def compute_containment(box_a: list[float] | tuple[float, float, float, float],
+                        box_b: list[float] | tuple[float, float, float, float]) -> float:
+    """Compute containment ratio (intersection area / area of smaller box)."""
+    ax1, ay1, ax2, ay2 = box_a
+    bx1, by1, bx2, by2 = box_b
+
+    inter_x1 = max(ax1, bx1)
+    inter_y1 = max(ay1, by1)
+    inter_x2 = min(ax2, bx2)
+    inter_y2 = min(ay2, by2)
+
+    inter_w = max(0.0, inter_x2 - inter_x1)
+    inter_h = max(0.0, inter_y2 - inter_y1)
+    inter_area = inter_w * inter_h
+
+    area_a = max(0.0, ax2 - ax1) * max(0.0, ay2 - ay1)
+    area_b = max(0.0, bx2 - bx1) * max(0.0, by2 - by1)
+    min_area = min(area_a, area_b)
+
+    if min_area <= 0.0:
+        return 0.0
+    return inter_area / min_area
+
+
 @dataclass(slots=True)
 class TrackedObject:
     """Internal state representation for an actively tracked object."""
@@ -126,6 +150,7 @@ class AbandonedObjectDetectionPlugin(BaseAnalyticsPlugin):
         self._iou_match_threshold = 0.5
         self._stationary_iou_threshold = 0.7
         self._stationary_center_shift_ratio = 0.35
+        self._duplicate_containment_threshold = 0.9
         self._candidate_confirm_seconds = 3.0
         self._min_object_size_normalized = 0.02
         self._new_object_min_confidence = 0.45
@@ -237,6 +262,11 @@ class AbandonedObjectDetectionPlugin(BaseAnalyticsPlugin):
         self._iou_match_threshold = self._safe_float(cfg_dict.get("iou_match_threshold"), 0.5, 0.05, 0.99)
         self._stationary_iou_threshold = self._safe_float(cfg_dict.get("stationary_iou_threshold"), 0.7, 0.1, 0.99)
         self._stationary_center_shift_ratio = self._safe_float(cfg_dict.get("stationary_center_shift_ratio"), 0.35, 0.0, 1.0)
+        dup_thresh_raw = cfg_dict.get("duplicate_containment_threshold")
+        if dup_thresh_raw is not None and self._safe_float(dup_thresh_raw, 0.9) == 0.0:
+            self._duplicate_containment_threshold = 0.0
+        else:
+            self._duplicate_containment_threshold = self._safe_float(dup_thresh_raw, 0.9, 0.5, 1.0)
         self._candidate_confirm_seconds = self._safe_float(cfg_dict.get("candidate_confirm_seconds"), 3.0, 0.1, 60.0)
         self._min_object_size_normalized = self._safe_float(cfg_dict.get("min_object_size_normalized"), 0.02, 0.001, 0.5)
         self._max_tracked_objects = self._safe_int(cfg_dict.get("max_tracked_objects"), 32, 1, 512)
@@ -584,6 +614,29 @@ class AbandonedObjectDetectionPlugin(BaseAnalyticsPlugin):
                 "bbox_px": [bx1, by1, bx2, by2],
                 "matched_zone": matched_zone,
             })
+
+        # Suppress nested duplicate detections before matching/spawn
+        if self._duplicate_containment_threshold > 0.0 and len(valid_dets) > 1:
+            sorted_indices = sorted(
+                range(len(valid_dets)),
+                key=lambda i: valid_dets[i]["confidence"],
+                reverse=True,
+            )
+            kept_indices: List[int] = []
+            for idx in sorted_indices:
+                cand = valid_dets[idx]
+                suppressed = False
+                for k_idx in kept_indices:
+                    kept = valid_dets[k_idx]
+                    if cand["class_name"] == kept["class_name"]:
+                        cont = compute_containment(cand["bbox_px"], kept["bbox_px"])
+                        if cont >= self._duplicate_containment_threshold:
+                            suppressed = True
+                            break
+                if not suppressed:
+                    kept_indices.append(idx)
+            kept_set = set(kept_indices)
+            valid_dets = [d for i, d in enumerate(valid_dets) if i in kept_set]
 
         # Bipartite matching: tracked objects vs detections of same class
         matched_obj_ids: Set[str] = set()
