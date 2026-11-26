@@ -359,6 +359,64 @@ class TestAsyncPipeline(unittest.TestCase):
         canvas = renderer.render(pres)
         self.assertIsNotNone(canvas)
 
+    def test_configurable_overlay_max_age_ms(self) -> None:
+        """Configured overlay_max_age_ms controls staleness in builder and plugin (e.g. 200ms vs 700ms)."""
+        from camera_analytics.viewer.builder import FramePresentationBuilder
+        from camera_analytics.plugins.people_counting.plugin import PeopleCountingPlugin
+        from camera_analytics.runtime.analytics.models import PeopleCountingState
+        from camera_analytics.runtime.analytics.repository import PluginStateRepository
+
+        dummy_frame = make_frame(np.zeros((10, 10, 3), dtype=np.uint8), frame_number=1, timestamp=1.0)
+        cam = Camera(camera_id="cam_01", name="Test Cam", source="test.mp4")
+
+        # 1. Configured limit = 200ms, age = 300ms -> STALE
+        class Context200:
+            is_async = True
+            detection_status = ""
+            detection_age_ms = 300.0
+            overlay_max_age_ms = 200.0
+            detection_timestamp = 1.0
+            timestamp_utc = 1.3
+            active_person_count = 2
+            tracks = [{"track_id": 1}, {"track_id": 2}]
+            detections = []
+            pose_keypoints = []
+
+        pres200 = FramePresentationBuilder.build(frame=dummy_frame, camera=cam, frame_context=Context200)
+        self.assertEqual(pres200.detection_status, "detection stalled")
+        self.assertEqual(len(pres200.boxes), 0)  # Boxes suppressed
+
+        plugin200 = PeopleCountingPlugin()
+        repo200 = PluginStateRepository()
+        Context200.plugin_repository = repo200
+        plugin200.process(Context200)
+        st200 = repo200.get_state("peopleCounting", PeopleCountingState)
+        self.assertTrue(st200.stale)
+
+        # 2. Configured limit = 700ms, age = 300ms -> NOT STALE
+        class Context700:
+            is_async = True
+            detection_status = ""
+            detection_age_ms = 300.0
+            overlay_max_age_ms = 700.0
+            detection_timestamp = 1.0
+            timestamp_utc = 1.3
+            active_person_count = 2
+            tracks = [{"track_id": 1, "bbox": [10, 10, 50, 50], "confidence": 0.9}]
+            detections = []
+            pose_keypoints = []
+
+        pres700 = FramePresentationBuilder.build(frame=dummy_frame, camera=cam, frame_context=Context700)
+        self.assertEqual(pres700.detection_status, "det lag 300 ms")
+        self.assertEqual(len(pres700.boxes), 1)  # Boxes NOT suppressed
+
+        plugin700 = PeopleCountingPlugin()
+        repo700 = PluginStateRepository()
+        Context700.plugin_repository = repo700
+        plugin700.process(Context700)
+        st700 = repo700.get_state("peopleCounting", PeopleCountingState)
+        self.assertFalse(st700.stale)
+
     def test_shutdown_joins_thread(self) -> None:
         """Stopping AsyncDetectionWorker stops and joins daemon thread cleanly."""
         detector = FakeControllableDetector()

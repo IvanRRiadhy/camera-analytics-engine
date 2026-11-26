@@ -109,11 +109,17 @@ class OverlayRenderer:
         if isinstance(presentation_or_frame, FramePresentation):
             canvas = presentation_or_frame.image.copy()
             overlay_obj = overlay or presentation_or_frame
+            eff_max_age = float(getattr(overlay_obj, "overlay_max_age_ms", max_age_ms))
+            if not is_stale and stale_age_ms > 0.0 and stale_age_ms > eff_max_age:
+                is_stale = True
             draw_boxes_allowed = not is_stale
             cam_disp_name = presentation_or_frame.camera_name or camera_name
         else:
             canvas = presentation_or_frame.copy()
             overlay_obj = overlay
+            eff_max_age = float(getattr(overlay_obj, "overlay_max_age_ms", max_age_ms))
+            if not is_stale and stale_age_ms > 0.0 and stale_age_ms > eff_max_age:
+                is_stale = True
             draw_boxes_allowed = (overlay_obj is not None) and (not is_stale)
             cam_disp_name = camera_name or (getattr(overlay_obj, "camera_name", "") if overlay_obj else "")
 

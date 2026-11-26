@@ -299,6 +299,14 @@ class InferencePipeline:
         self._latest_async_context: Optional[Any] = None
         self._last_async_summary: Optional[FrameProcessingSummary] = None
 
+        self._overlay_max_age_ms = 500.0
+        if self._config is not None and getattr(self._config, "viewer", None) is not None:
+            self._overlay_max_age_ms = float(getattr(self._config.viewer, "overlay_max_age_ms", 500.0))
+        elif hasattr(self, "_module_settings") and isinstance(self._module_settings, dict) and "viewer" in self._module_settings:
+            v_dict = self._module_settings["viewer"]
+            if isinstance(v_dict, dict) and "overlay_max_age_ms" in v_dict:
+                self._overlay_max_age_ms = float(v_dict["overlay_max_age_ms"])
+
         # Provenance audit logging timer
         self._last_provenance_log_time = 0.0
 
@@ -606,9 +614,10 @@ class InferencePipeline:
                 context.detection_timestamp = fresh_result.timestamp_utc
                 age_ms = max(0.0, (frame.timestamp - fresh_result.timestamp_utc) * 1000.0)
                 context.detection_age_ms = age_ms
+                context.overlay_max_age_ms = self._overlay_max_age_ms
                 context.is_fresh = True
                 setattr(context, "is_async", True)
-                if age_ms > 500.0:
+                if age_ms > self._overlay_max_age_ms:
                     setattr(context, "detection_status", "detection stalled")
                 else:
                     setattr(context, "detection_status", f"det lag {int(age_ms)} ms")
@@ -701,8 +710,9 @@ class InferencePipeline:
                     context.detection_frame_index = held_ctx.detection_frame_index
                     context.detection_timestamp = det_ts
                     context.detection_age_ms = det_age_ms
+                    context.overlay_max_age_ms = self._overlay_max_age_ms
                     context.is_fresh = False
-                    if det_age_ms is not None and det_age_ms > 500.0:
+                    if det_age_ms is not None and det_age_ms > self._overlay_max_age_ms:
                         setattr(context, "detection_status", "detection stalled")
                     elif det_age_ms is not None:
                         setattr(context, "detection_status", f"det lag {int(det_age_ms)} ms")

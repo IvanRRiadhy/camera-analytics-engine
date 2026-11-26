@@ -29,6 +29,7 @@ class PeopleCountingPlugin(BaseAnalyticsPlugin):
         self._count_history: list[tuple[float, int]] = []
         self.interval_start_utc: Optional[float] = None
         self.peak_concurrent: Optional[int] = None
+        self.overlay_max_age_ms: float = 500.0
 
     def initialize(self, context: Any) -> bool:
         res = super().initialize(context)
@@ -38,6 +39,8 @@ class PeopleCountingPlugin(BaseAnalyticsPlugin):
                 self.smoothing_window_seconds = float(cfg["smoothing_window_seconds"])
             if "interval_seconds" in cfg:
                 self.interval_seconds = float(cfg["interval_seconds"])
+            if "overlay_max_age_ms" in cfg:
+                self.overlay_max_age_ms = float(cfg["overlay_max_age_ms"])
         return res
 
     def process(self, context: SharedAnalyticsContext) -> list[BaseRuntimeEvent]:
@@ -73,7 +76,8 @@ class PeopleCountingPlugin(BaseAnalyticsPlugin):
 
             det_ts = getattr(context, "detection_timestamp", None)
             det_age = getattr(context, "detection_age_ms", None)
-            is_stale = bool(det_age is not None and det_age > 500.0)
+            max_age = float(getattr(context, "overlay_max_age_ms", self.overlay_max_age_ms))
+            is_stale = bool(det_age is not None and det_age > max_age)
 
             ze_agg = getattr(context, "zone_event_aggregator", None)
             ze_enabled = getattr(context, "zone_events_enabled", False) or (ze_agg is not None)

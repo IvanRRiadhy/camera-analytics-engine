@@ -152,6 +152,7 @@ class FramePresentation:
     plate_boxes: tuple[PresentedPlateBox, ...] = ()
     face_boxes: tuple[PresentedFaceBox, ...] = ()
     detection_status: str = ""
+    overlay_max_age_ms: float = 500.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,6 +174,7 @@ class OverlayData:
     plate_boxes: tuple[PresentedPlateBox, ...] = ()
     face_boxes: tuple[PresentedFaceBox, ...] = ()
     detection_status: str = ""
+    overlay_max_age_ms: float = 500.0
     created_at: float = 0.0
 
     @classmethod
@@ -194,6 +196,7 @@ class OverlayData:
             plate_boxes=pres.plate_boxes,
             face_boxes=pres.face_boxes,
             detection_status=pres.detection_status,
+            overlay_max_age_ms=getattr(pres, "overlay_max_age_ms", 500.0),
             created_at=time.time() if created_at is None else created_at,
         )
 

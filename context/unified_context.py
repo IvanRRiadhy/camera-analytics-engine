@@ -61,6 +61,7 @@ class SharedAnalyticsContext:
     detection_frame_index: Optional[int] = None
     detection_timestamp: Optional[float] = None
     detection_age_ms: Optional[float] = None
+    overlay_max_age_ms: float = 500.0
     is_fresh: bool = True
 
     @property

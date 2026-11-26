@@ -67,6 +67,7 @@ class FramePresentationBuilder:
         # Anti-misleading detection status (B5) - Produced only in async mode
         detection_status = ""
         suppress_boxes = False
+        max_age = float(getattr(frame_context, "overlay_max_age_ms", getattr(camera, "overlay_max_age_ms", 500.0)))
         is_async = bool(
             getattr(frame_context, "is_async", False)
             or (getattr(frame_context, "detection_status", "") in ("detection starting", "detection stalled") or "det lag" in getattr(frame_context, "detection_status", ""))
@@ -80,7 +81,7 @@ class FramePresentationBuilder:
                 if detection_status in ("detection starting", "detection stalled"):
                     suppress_boxes = True
             elif det_age is not None:
-                if det_age > 500.0:
+                if det_age > max_age:
                     detection_status = "detection stalled"
                     suppress_boxes = True
                 else:
@@ -343,4 +344,5 @@ class FramePresentationBuilder:
             plate_boxes=tuple(plate_boxes),
             face_boxes=tuple(face_boxes),
             detection_status=detection_status,
+            overlay_max_age_ms=max_age,
         )
