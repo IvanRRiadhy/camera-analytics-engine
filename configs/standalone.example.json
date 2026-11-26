@@ -1,0 +1,422 @@
+{
+  "schema_version": "2.0.0",
+  "config_version": "1.0.0",
+  "engine": {
+    "engine_id": "engine_standalone_01",
+    "engine_name": "Standalone Edge CCTV Analytics",
+    "mode": "standalone",
+    "version": "1.5.0",
+    "log_level": "INFO",
+    "runtime_audit_mode": false,
+    "logging": {
+      "mode": "production",
+      "level": "INFO"
+    }
+  },
+  "runtime": {
+    "device": "cuda:0",
+    "worker_threads": 4,
+    "max_fps": 30.0,
+    "standalone": true,
+    "display": true,
+    "viewer_options": {
+      "show_raw_ai_outputs": true,
+      "show_roi_boxes": true,
+      "show_quality_scores": true,
+      "show_inference_latency": true,
+      "show_track_ids": true,
+      "show_age": true,
+      "show_gender": true,
+      "show_gender_probability": true,
+      "show_face_quality": true,
+      "show_lifecycle": true,
+      "show_track_state": true,
+      "show_ground_point": true,
+      "show_head_roi": true,
+      "show_face_roi": true,
+      "show_body_roi": true,
+      "show_latency": true,
+      "show_debug_panel": true,
+      "show_engine_studio": true,
+      "show_pipeline_flow": true,
+      "show_runtime_metrics": true,
+      "show_license_plates": true
+    },
+    "studio": {
+      "enabled": true,
+      "launch_with_engine": true,
+      "renderer": "opencv",
+      "refresh_rate": 5,
+      "adaptive_refresh": true,
+      "default_workspace": "default",
+      "collector_timeout_ms": 100,
+      "snapshot_cache_size": 2,
+      "refresh_rate_idle": 2,
+      "refresh_rate_normal": 5,
+      "refresh_rate_debug": 10,
+      "refresh_rate_benchmark": 20
+    }
+  },
+  "communication": {
+    "publishers": [
+      {
+        "type": "console",
+        "enabled": true,
+        "publish_interval_seconds": 1.0,
+        "ignore_change_detection": false
+      },
+      {
+        "type": "log",
+        "enabled": true,
+        "publish_interval_seconds": 2.0,
+        "ignore_change_detection": true,
+        "log_dir": "logs",
+        "human_filename": "analytics.log",
+        "ndjson_filename": "analytics.ndjson",
+        "healthcheck_ndjson_filename": "healthcheck.ndjson",
+        "healthcheck_routing_keys": [
+          "engine.heartbeat.",
+          "analytics.runtime.snapshot",
+          "analytics.snapshot",
+          "engine.register."
+        ],
+        "max_bytes": 10485760,
+        "max_backup_files": 5,
+        "keep_last_days": 7,
+        "save_snapshot": true,
+        "snapshot_on": [
+          "open",
+          "close",
+          "face_identified",
+          "face_unregistered",
+          "vehicle_lpr",
+          "loitering",
+          "crowd_alert",
+          "running_detection",
+          "fall_detection",
+          "queue_detection",
+          "abandoned_object_detection"
+        ],
+        "snapshot_dir": "snapshots_{date}",
+        "snapshot_jpeg_quality": 80,
+        "snapshot_max_width": 1280,
+        "snapshot_draw_overlay": true,
+        "snapshot_keep_days": 7,
+        "snapshot_max_total_mb": 500,
+        "snapshot_queue_max": 50,
+        "snapshot_modes": {
+          "default": "full",
+          "face_identified": "both",
+          "face_unregistered": "both",
+          "vehicle_lpr": "both",
+          "loitering": "both",
+          "crowd_alert": "full",
+          "queue_detection": "full",
+          "running_detection": "both",
+          "fall_detection": "both",
+          "abandoned_object_detection": "both",
+          "abandoned_object_alert": "both"
+        },
+        "snapshot_crop_margin": 0.15,
+        "snapshot_rate_limits": {
+          "max_per_minute": 60,
+          "per_track_cooldown_s": 10.0
+        }
+      },
+      {
+        "type": "rabbitmq",
+        "name": "rabbitmq",
+        "enabled": true,
+        "host": "localhost",
+        "port": 5672,
+        "vhost": "cctv_vhost",
+        "username": "cctv_admin",
+        "password": "CHANGE_ME",
+        "publish_interval_seconds": 1.0,
+        "ignore_change_detection": false
+      },
+      {
+        "type": "mqtt",
+        "name": "mqtt",
+        "enabled": true,
+        "broker": "localhost",
+        "port": 1885,
+        "topic": "camera/{camera_id}/analytics/events",
+        "raw_topic": "cctv/{routing_key}",
+        "qos": 1,
+        "retain": false,
+        "keepalive": 60
+      }
+    ]
+  },
+  "human_analytics": {
+    "enabled": false
+  },
+  "cameras": [
+    {
+      "camera_id": "cam_lobby_01",
+      "name": "Main Lobby Entrance",
+      "source": "rtsp://USER:PASSWORD@HOST/PATH",
+      "gpu_id": 0,
+      "enabled": true,
+      "fps": 25.0,
+      "enabled_modules": [
+        "face_matching",
+        "people_counting",
+        "queue_detection",
+        "loitering_detection",
+        "crowd_detection",
+        "running_detection",
+        "fall_detection",
+        "abandoned_object_detection"
+      ],
+      "zones": [
+        {
+          "zone_id": "critical_zone_01",
+          "points": [
+            [
+              300,
+              900
+            ],
+            [
+              100,
+              965
+            ],
+            [
+              200,
+              1080
+            ],
+            [
+              1230,
+              1080
+            ],
+            [
+              1250,
+              1000
+            ]
+          ]
+        },
+        {
+          "zone_id": "lobby_main_01",
+          "points": [
+            [
+              830,
+              640
+            ],
+            [
+              660,
+              720
+            ],
+            [
+              1300,
+              860
+            ],
+            [
+              1475,
+              750
+            ]
+          ]
+        },
+        {
+          "zone_id": "restricted_room_01",
+          "points": [
+            [
+              1150,
+              520
+            ],
+            [
+              1040,
+              600
+            ],
+            [
+              1250,
+              650
+            ],
+            [
+              1250,
+              545
+            ]
+          ]
+        }
+      ]
+    }
+  ],
+  "zones": [
+    {
+      "zone_id": "critical_zone_01",
+      "name": "Restricted Lobby Area",
+      "zone_type": "REGION",
+      "enabled": true,
+      "color": [
+        255,
+        0,
+        255
+      ],
+      "plugin_settings": {
+        "loitering": "30s",
+        "overcrowd": 5,
+        "queue_detection": 3
+      },
+      "metadata": {
+        "ground_point_strategy": "ANKLE"
+      }
+    },
+    {
+      "zone_id": "lobby_main_01",
+      "name": "Main Lobby Entrance",
+      "zone_type": "REGION",
+      "enabled": true,
+      "color": [
+        0,
+        220,
+        0
+      ],
+      "plugin_settings": {
+        "loitering": "150s",
+        "overcrowd": null,
+        "queue_detection": 5
+      },
+      "metadata": {
+        "ground_point_strategy": "ANKLE"
+      }
+    },
+    {
+      "zone_id": "restricted_room_01",
+      "name": "Restricted Room",
+      "zone_type": "REGION",
+      "enabled": true,
+      "color": [
+        0,
+        220,
+        0
+      ],
+      "plugin_settings": {
+        "loitering": "45s",
+        "overcrowd": 2,
+        "queue_detection": null
+      },
+      "metadata": {
+        "ground_point_strategy": "ANKLE"
+      }
+    }
+  ],
+  "module_settings": {
+    "zone_events": {
+      "enabled": true,
+      "min_persistence_s": 1.0,
+      "exit_grace_s": 5.0,
+      "dwell_threshold_s": 10.0,
+      "log_summary_interval_s": 5.0,
+      "debug_ledger_csv": "logs/debug_ledger.csv",
+      "publish": {
+        "enabled": true,
+        "also_log": true,
+        "network_only": false
+      }
+    },
+    "people_counting": {
+      "enabled": true
+    },
+    "queue_detection": {
+      "enabled": true,
+      "enabled_alerts": true
+    },
+    "loitering_detection": {
+      "enabled": true,
+      "loitering_threshold_seconds": 30.0,
+      "cooldown_seconds": 30.0
+    },
+    "crowd_detection": {
+      "enabled": true,
+      "default_threshold": 5,
+      "cooldown_seconds": 15.0
+    },
+    "vehicle_lpr": {
+      "mode": "detector",
+      "detector_weights": "E:/ANPR/runs/detect/indonesian_plate_yolo26_v1/weights/best.pt",
+      "detector_conf": 0.25,
+      "detector_iou": 0.45,
+      "detector_imgsz": 640,
+      "reader_weights": "E:/ANPR/runs/detect/lprd_yolo26n_320/weights/last.pt",
+      "reader_conf": 0.02,
+      "reader_imgsz": 320,
+      "frame_stride": 3,
+      "min_plate_width_px": 80.0,
+      "min_sharpness": 10.0,
+      "min_brightness": 25.0,
+      "max_brightness": 240.0,
+      "min_observations": 3,
+      "min_winner_share": 0.5,
+      "cooldown_s": 10.0,
+      "lock_timeout_s": 0.2,
+      "save_snapshots": true
+    },
+    "face_matching": {
+      "gallery_path": "data/faces",
+      "yunet_weights": "models/face/face_detection_yunet_2023mar.onnx",
+      "sface_weights": "models/face/face_recognition_sface_2021dec.onnx",
+      "frame_stride": 3,
+      "detect_scale": 1.0,
+      "score_threshold": 0.6,
+      "min_face_px": 16,
+      "min_quality": 0.3,
+      "cosine_threshold": 0.4,
+      "min_margin": 0.05,
+      "consensus_frames": 3,
+      "consensus_window": 15,
+      "track_cooldown_s": 10.0,
+      "emit_unknown": false,
+      "overlay_unknown": true,
+      "save_snapshots": true,
+      "max_tracks": 32,
+      "debug_scores": true,
+      "async_inference": true,
+      "show_unregistered_label": true,
+      "unregistered_min_obs": 5,
+      "reembed_interval_s": 2
+    },
+    "abandoned_object_detection": {
+      "enabled": true,
+      "enabled_alerts": true,
+      "detector_weights_path": "E:/CCTV Analytics/AI/yolo26s.pt",
+      "detector_confidence": 0.3,
+      "detector_interval_seconds": 1.0,
+      "target_classes": [
+        "backpack",
+        "handbag",
+        "suitcase",
+        "umbrella",
+        "bottle"
+      ],
+      "allow_cpu_detector": false,
+      "abandoned_warning_seconds": 30.0,
+      "escalate_severity": false
+    },
+    "running_detection": {
+      "enabled": true
+    },
+    "fall_detection": {
+      "enabled": true,
+      "enabled_alerts": true
+    },
+    "tracker": {
+      "track_buffer": 60
+    }
+  },
+  "tracker": {
+    "tracker_name": "botsort",
+    "track_buffer": 60
+  },
+  "detector": {
+    "model_name": "yolo_pose",
+    "model_path": "yolo26m-pose.pt",
+    "device": "cuda",
+    "confidence_threshold": 0.5,
+    "iou_threshold": 0.45,
+    "imgsz": 640,
+    "mode": "sync"
+  },
+  "viewer": {
+    "overlay_max_age_ms": 500.0
+  }
+}
