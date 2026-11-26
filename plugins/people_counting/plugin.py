@@ -36,6 +36,10 @@ class PeopleCountingPlugin(BaseAnalyticsPlugin):
         if hasattr(context, "plugin_repository") and context.plugin_repository is not None:
             from camera_analytics.runtime.analytics.models import PeopleCountingState
 
+            det_ts = getattr(context, "detection_timestamp", None)
+            det_age = getattr(context, "detection_age_ms", None)
+            is_stale = bool(det_age is not None and det_age > 500.0)
+
             ze_agg = getattr(context, "zone_event_aggregator", None)
             ze_enabled = getattr(context, "zone_events_enabled", False) or (ze_agg is not None)
 
@@ -45,6 +49,8 @@ class PeopleCountingPlugin(BaseAnalyticsPlugin):
                     current=person_count,
                     entered=None,
                     exited=None,
+                    timestamp_utc=det_ts,
+                    stale=is_stale,
                 )
                 context.plugin_repository.update_state("peopleCounting", st)
 
@@ -79,6 +85,8 @@ class PeopleCountingPlugin(BaseAnalyticsPlugin):
                     current=person_count,
                     entered=self.total_in,
                     exited=self.total_out,
+                    timestamp_utc=det_ts,
+                    stale=is_stale,
                 )
                 context.plugin_repository.update_state("peopleCounting", st)
 

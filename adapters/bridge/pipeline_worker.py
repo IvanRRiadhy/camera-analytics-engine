@@ -83,6 +83,7 @@ class PipelineExecutionWorker:
         self._total_processed_frames = 0
         self._last_summary: Optional[FrameProcessingSummary] = None
         self._fps_execution = 0.0
+        self._overlay_ages_ms: list[float] = []
 
     @property
     def pipeline_id(self) -> str:
@@ -150,6 +151,15 @@ class PipelineExecutionWorker:
         with self._lock:
             return self._first_failure_time
 
+    def get_overlay_age_stats(self) -> tuple[float, float]:
+        """Return (mean, p95) of overlay age in milliseconds."""
+        import numpy as np
+        with self._lock:
+            if not self._overlay_ages_ms:
+                return (0.0, 0.0)
+            arr = np.array(self._overlay_ages_ms, dtype=np.float64)
+            return (float(np.mean(arr)), float(np.percentile(arr, 95)))
+
     def start(self) -> bool:
         """Start the background execution worker thread."""
         with self._lock:
@@ -191,6 +201,35 @@ class PipelineExecutionWorker:
             f_proc,
             f_dropped,
         )
+
+        try:
+            ov_mean, ov_p95 = self.get_overlay_age_stats()
+            inf_pipe = getattr(self, "_inference_pipeline", None)
+            det_fps = float(getattr(inf_pipe, "detector_fps", 0.0))
+            det_errors = int(getattr(inf_pipe, "detector_errors", 0))
+            async_worker = getattr(inf_pipe, "async_detector_worker", None)
+            if async_worker is not None and hasattr(async_worker, "get_latency_stats"):
+                stats = async_worker.get_latency_stats()
+                if isinstance(stats, (list, tuple)) and len(stats) >= 2:
+                    det_lat_mean, det_lat_p95 = float(stats[0]), float(stats[1])
+                else:
+                    det_lat_mean, det_lat_p95 = 0.0, 0.0
+            else:
+                det_lat_mean, det_lat_p95 = 0.0, 0.0
+
+            logger.info(
+                "PipelineExecutionWorker[%s]: Metrics: display_fps=%.2f, detector_fps=%.2f, detection_latency_ms(mean=%.1f, p95=%.1f), overlay_age_ms(mean=%.1f, p95=%.1f), detector_errors=%d",
+                self._pipeline_id,
+                self._fps_execution,
+                det_fps,
+                det_lat_mean,
+                det_lat_p95,
+                ov_mean,
+                ov_p95,
+                det_errors,
+            )
+        except Exception:
+            pass
 
     def pause(self) -> None:
         self._pause_event.set()
@@ -256,6 +295,10 @@ class PipelineExecutionWorker:
                         overlay = OverlayData.from_presentation(presentation)
                         self._overlay_store.publish(self._pipeline_id, overlay)
                     # logger.info("PRESENTATION UPDATED")
+
+                if frame_ctx is not None and getattr(frame_ctx, "detection_age_ms", None) is not None:
+                    with self._lock:
+                        self._overlay_ages_ms.append(float(frame_ctx.detection_age_ms))
                 # Instrument Metrics Accumulator
                 if self._metrics_accumulator is not None:
                     self._metrics_accumulator.update_counts(

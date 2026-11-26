@@ -20,6 +20,35 @@ class DetectionService:
     def __init__(self, detector: Any = None) -> None:
         self.detector = detector
 
+    @classmethod
+    def parse_raw_result(cls, raw_result: Any) -> list[dict[str, Any]]:
+        """Extract standardized detection dictionaries from raw detector result."""
+        detections: list[dict[str, Any]] = []
+        if raw_result is None:
+            return detections
+        if hasattr(raw_result, "detections"):
+            for det in raw_result.detections:
+                bbox_coords = [det.bbox.x1, det.bbox.y1, det.bbox.x2, det.bbox.y2] if hasattr(det, "bbox") else [0, 0, 100, 100]
+                cls_name = det.class_type.name if hasattr(det, "class_type") and hasattr(det.class_type, "name") else "person"
+                conf = float(getattr(det, "confidence", 0.9))
+                kps = getattr(det, "keypoints", None)
+                detections.append({
+                    "class": str(cls_name).lower(),
+                    "confidence": conf,
+                    "bbox": bbox_coords,
+                    "detection": det,
+                    "keypoints": kps,
+                })
+        elif hasattr(raw_result, "boxes"):
+            for box in raw_result.boxes:
+                detections.append({
+                    "class": getattr(box, "cls_name", "person"),
+                    "confidence": float(getattr(box, "conf", 0.9)),
+                    "bbox": [float(x) for x in getattr(box, "xyxy", [0, 0, 100, 100])],
+                    "keypoints": getattr(box, "keypoints", None),
+                })
+        return detections
+
     def process(self, frame: Any) -> tuple[list[dict[str, Any]], Any, float]:
         start_t = time.perf_counter()
         detections: list[dict[str, Any]] = []
@@ -27,27 +56,7 @@ class DetectionService:
 
         if self.detector and hasattr(self.detector, "detect"):
             raw_result = self.detector.detect(frame)
-            if hasattr(raw_result, "detections"):
-                for det in raw_result.detections:
-                    bbox_coords = [det.bbox.x1, det.bbox.y1, det.bbox.x2, det.bbox.y2] if hasattr(det, "bbox") else [0, 0, 100, 100]
-                    cls_name = det.class_type.name if hasattr(det, "class_type") and hasattr(det.class_type, "name") else "person"
-                    conf = float(getattr(det, "confidence", 0.9))
-                    kps = getattr(det, "keypoints", None)
-                    detections.append({
-                        "class": str(cls_name).lower(),
-                        "confidence": conf,
-                        "bbox": bbox_coords,
-                        "detection": det,
-                        "keypoints": kps,
-                    })
-            elif hasattr(raw_result, "boxes"):
-                for box in raw_result.boxes:
-                    detections.append({
-                        "class": getattr(box, "cls_name", "person"),
-                        "confidence": float(getattr(box, "conf", 0.9)),
-                        "bbox": [float(x) for x in getattr(box, "xyxy", [0, 0, 100, 100])],
-                        "keypoints": getattr(box, "keypoints", None),
-                    })
+            detections = self.parse_raw_result(raw_result)
 
         elapsed_ms = (time.perf_counter() - start_t) * 1000.0
         return detections, raw_result, elapsed_ms
@@ -321,6 +330,84 @@ class ContextBuilder:
         ctx.stage_timings_ms["pose_time_ms"] = round(pose_ms, 2)
 
         # 3.5 Human Runtime Stage (Representation, Quality, State Cache)
+        if self.human_runtime is not None:
+            human_res = self.human_runtime.process_frame(
+                tracks=tracks,
+                frame=frame,
+                frame_index=frame_index,
+                timestamp_utc=ctx.timestamp_utc,
+            )
+            ctx.human_representations = human_res.representations
+            ctx.human_states = human_res.states
+            ctx.track_kinematics = getattr(human_res, "kinematics", {})
+            ctx.human_summary = human_res.summary
+            ctx.stage_timings_ms["human_runtime_time_ms"] = human_res.elapsed_ms
+
+        # 4. Spatial Geometry & Zone Engine Stage
+        start_spatial_t = time.perf_counter()
+        if self.zone_engine is not None and self.zone_manager is not None:
+            snapshot = self.zone_engine.process_context(
+                tracks=tracks,
+                pose_keypoints=keypoints,
+                frame_index=frame_index,
+                timestamp=ctx.timestamp_utc,
+                camera_id=camera_id,
+            )
+            ctx.spatial_snapshot = snapshot
+            ctx.zones = snapshot.active_zones
+            ctx.zone_results = {
+                "occupied_zones": [z.id for z in snapshot.active_zones if snapshot.occupancy_counts.get(z.id, 0) > 0],
+                "zone_counts": snapshot.occupancy_counts,
+            }
+        else:
+            ctx.zone_results = {"occupied_zones": [], "zone_counts": {}}
+
+        spatial_ms = (time.perf_counter() - start_spatial_t) * 1000.0
+        ctx.stage_timings_ms["zone_mapping_time_ms"] = round(spatial_ms, 2)
+
+        return ctx
+
+    def build_context_from_raw_detections(
+        self,
+        frame: Any,
+        raw_result: Any,
+        det_ms: float = 0.0,
+        frame_index: int = 0,
+        camera_id: str = "c1",
+        camera_name: str = "CAM-01 Main Lobby",
+        pipeline_id: str = "pipeline_default",
+        engine_instance_id: str = "engine_edge_01",
+        zones: Optional[list[Any]] = None,
+        timestamp_utc: Optional[float] = None,
+    ) -> SharedAnalyticsContext:
+        """Construct SharedAnalyticsContext using pre-computed detection outputs, running tracking and downstream stages once."""
+        ctx = SharedAnalyticsContext(
+            frame=frame,
+            frame_index=frame_index,
+            camera_id=camera_id,
+            camera_name=camera_name,
+            pipeline_id=pipeline_id,
+            engine_instance_id=engine_instance_id,
+            zones=zones or [],
+            timestamp_utc=timestamp_utc if timestamp_utc is not None else time.time(),
+        )
+
+        # 1. Standardize pre-computed detections
+        detections = self.detection_service.parse_raw_result(raw_result)
+        ctx.detections = detections
+        ctx.stage_timings_ms["detection_time_ms"] = round(det_ms, 2)
+
+        # 2. Tracking Stage
+        tracks, trk_ms = self.tracking_service.process(frame, detections, raw_result)
+        ctx.tracks = tracks
+        ctx.stage_timings_ms["tracking_time_ms"] = round(trk_ms, 2)
+
+        # 3. Pose Stage
+        keypoints, pose_ms = self.pose_service.process(frame, tracks)
+        ctx.pose_keypoints = keypoints
+        ctx.stage_timings_ms["pose_time_ms"] = round(pose_ms, 2)
+
+        # 3.5 Human Runtime Stage
         if self.human_runtime is not None:
             human_res = self.human_runtime.process_frame(
                 tracks=tracks,

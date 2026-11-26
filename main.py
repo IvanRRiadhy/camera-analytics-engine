@@ -307,6 +307,10 @@ def main(max_run_sec: Optional[float] = None) -> int:
 
         ing_cfg = getattr(getattr(pipe_inst.config, "app", None), "ingestion", None)
         overflow_policy = getattr(ing_cfg, "overflow_policy", "auto") if ing_cfg is not None else "auto"
+        det_cfg = getattr(getattr(pipe_inst.config, "app", None), "detector", None)
+        det_mode = getattr(det_cfg, "mode", "sync") if det_cfg is not None else "sync"
+        if str(det_mode).lower() == "async" and overflow_policy == "auto":
+            overflow_policy = "drop_oldest"
         queue_cap = getattr(ing_cfg, "queue_capacity", 30) if ing_cfg is not None else 30
         buffer_cap = getattr(ing_cfg, "buffer_capacity", 30) if ing_cfg is not None else 30
 

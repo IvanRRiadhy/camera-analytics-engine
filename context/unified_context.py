@@ -58,6 +58,10 @@ class SharedAnalyticsContext:
     configuration: dict[str, Any] = field(default_factory=dict)
     object_detections: Optional[list] = None
     object_detections_timestamp_utc: Optional[float] = None
+    detection_frame_index: Optional[int] = None
+    detection_timestamp: Optional[float] = None
+    detection_age_ms: Optional[float] = None
+    is_fresh: bool = True
 
     @property
     def active_person_count(self) -> int:

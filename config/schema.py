@@ -78,6 +78,7 @@ class DetectorConfig:
     confidence_threshold: float = 0.5
     iou_threshold: float = 0.45
     imgsz: int = 640
+    mode: str = "sync"
     extra_params: dict[str, Any] = field(default_factory=dict)
 
 

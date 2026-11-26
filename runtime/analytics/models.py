@@ -73,6 +73,8 @@ class PeopleCountingState:
     current: int
     entered: Optional[int] = None
     exited: Optional[int] = None
+    timestamp_utc: Optional[float] = None
+    stale: bool = False
 
 
 @dataclass(frozen=True, slots=True)

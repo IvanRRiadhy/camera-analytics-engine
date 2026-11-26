@@ -117,6 +117,27 @@ class OverlayRenderer:
             draw_boxes_allowed = (overlay_obj is not None) and (not is_stale)
             cam_disp_name = camera_name or (getattr(overlay_obj, "camera_name", "") if overlay_obj else "")
 
+        # Anti-misleading detection status (B5)
+        status_text = getattr(overlay_obj, "detection_status", "") if overlay_obj else ""
+        if not status_text:
+            if is_stale:
+                status_text = "detection stalled"
+            elif overlay_obj is None:
+                status_text = "detection starting"
+
+        if status_text in ("detection stalled", "detection starting"):
+            draw_boxes_allowed = False
+
+        if status_text:
+            s_font = cv2.FONT_HERSHEY_SIMPLEX
+            if "stalled" in status_text:
+                s_color = (0, 0, 255)
+            elif "starting" in status_text:
+                s_color = (0, 255, 255)
+            else:
+                s_color = (0, 255, 0)
+            cv2.putText(canvas, status_text, (20, 35), s_font, 0.65, s_color, 2, cv2.LINE_AA)
+
         # 1. Render Zones & Spatial Snapshots via SpatialVisualizer
         if self.options.draw_zones and overlay_obj is not None:
             if hasattr(overlay_obj, "spatial_snapshot") and overlay_obj.spatial_snapshot is not None:
@@ -139,9 +160,12 @@ class OverlayRenderer:
 
                         # Draw Zone Name & Occupancy Label Header
                         label_pos = (zone.points[0].x, max(25, zone.points[0].y - 10))
+                        z_label = zone.label
+                        if not draw_boxes_allowed and status_text in ("detection stalled", "detection starting"):
+                            z_label = f"{zone.name} | {status_text}"
                         cv2.putText(
                             canvas,
-                            zone.label,
+                            z_label,
                             label_pos,
                             cv2.FONT_HERSHEY_SIMPLEX,
                             0.6,

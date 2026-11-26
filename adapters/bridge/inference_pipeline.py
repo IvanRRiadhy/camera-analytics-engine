@@ -290,6 +290,15 @@ class InferencePipeline:
                 object_detection_worker or self._create_object_detection_worker(ab_cfg)
             )
 
+        # Detector Execution Mode: "sync" (default) or "async"
+        det_mode = "sync"
+        if self._config is not None and hasattr(self._config, "detector") and self._config.detector:
+            det_mode = getattr(self._config.detector, "mode", "sync")
+        self._detector_mode = str(det_mode).lower()
+        self._async_detector_worker: Optional[Any] = None
+        self._latest_async_context: Optional[Any] = None
+        self._last_async_summary: Optional[FrameProcessingSummary] = None
+
         # Provenance audit logging timer
         self._last_provenance_log_time = 0.0
 
@@ -511,6 +520,13 @@ class InferencePipeline:
 
         self._is_initialized = True
 
+        if self._detector_mode == "async" and self._async_detector_worker is None:
+            from camera_analytics.adapters.bridge.async_detection_worker import AsyncDetectionWorker
+            self._async_detector_worker = AsyncDetectionWorker(
+                detector=self._detector,
+                camera_id=self._camera.camera_id,
+            )
+
         # TAHAP 6: Startup Diagnostics Display
         det_name = getattr(self._detector, "__class__", type(self._detector)).__name__
         trk_name = getattr(self._tracker, "__class__", type(self._tracker)).__name__
@@ -531,6 +547,26 @@ class InferencePipeline:
         )
         logger.info(startup_banner)
 
+    @property
+    def detector_mode(self) -> str:
+        return self._detector_mode
+
+    @property
+    def async_detector_worker(self) -> Optional[Any]:
+        return self._async_detector_worker
+
+    @property
+    def detector_fps(self) -> float:
+        if self._async_detector_worker is not None:
+            return self._async_detector_worker.detector_fps
+        return 0.0
+
+    @property
+    def detector_errors(self) -> int:
+        if self._async_detector_worker is not None:
+            return self._async_detector_worker.detector_errors
+        return 0
+
     def process_frame(self, frame: IngestedFrame) -> FrameProcessingSummary:
         """Process a single IngestedFrame through the production Shared Context AI pipeline."""
         if not self._is_initialized:
@@ -539,6 +575,152 @@ class InferencePipeline:
         start_time = time.time()
         img_bgr = frame.image
 
+        # --- ASYNC DETECTION MODE ---
+        if self._detector_mode == "async":
+            if self._async_detector_worker is None:
+                from camera_analytics.adapters.bridge.async_detection_worker import AsyncDetectionWorker
+                self._async_detector_worker = AsyncDetectionWorker(
+                    detector=self._detector,
+                    camera_id=self._camera.camera_id,
+                )
+
+            # 1. Submit newest frame into single-slot mailbox (non-blocking)
+            self._async_detector_worker.submit(img_bgr, frame.frame_number, frame.timestamp)
+
+            # 2. Check for fresh completed detection result
+            fresh_result = self._async_detector_worker.pop_fresh_result()
+            if fresh_result is not None:
+                # Fresh result arrived: run tracker and plugins ONCE
+                context = self._context_builder.build_context_from_raw_detections(
+                    frame=img_bgr,
+                    raw_result=fresh_result.detections,
+                    det_ms=fresh_result.inference_ms,
+                    frame_index=frame.frame_number,
+                    camera_id=self._camera.camera_id,
+                    camera_name=self._camera.name,
+                    pipeline_id=f"pipeline_{self._camera.camera_id}",
+                    timestamp_utc=frame.timestamp,
+                )
+                context.timestamp_utc = frame.timestamp
+                context.detection_frame_index = fresh_result.frame_index
+                context.detection_timestamp = fresh_result.timestamp_utc
+                age_ms = max(0.0, (frame.timestamp - fresh_result.timestamp_utc) * 1000.0)
+                context.detection_age_ms = age_ms
+                context.is_fresh = True
+                if age_ms > 500.0:
+                    setattr(context, "detection_status", "detection stalled")
+                else:
+                    setattr(context, "detection_status", f"det lag {int(age_ms)} ms")
+
+                if self._object_detection_worker is not None:
+                    self._object_detection_worker.submit(img_bgr, context.timestamp_utc)
+                    objs, obj_ts, _ = self._object_detection_worker.latest(context.timestamp_utc)
+                    context.object_detections = objs
+                    context.object_detections_timestamp_utc = obj_ts
+
+                if self._aggregator is not None:
+                    context.plugin_repository = self._aggregator.repository
+
+                now_ts = float(
+                    frame.timestamp
+                    if frame.timestamp is not None
+                    else (context.timestamp_utc if isinstance(context.timestamp_utc, (int, float)) else time.time())
+                )
+
+                events_emitted = self._process_downstream_stages(context, frame, img_bgr, now_ts)
+                self._latest_async_context = context
+                self.latest_frame_context = context
+                self.last_context = context
+
+                pipeline_latency_ms = (time.time() - start_time) * 1000.0
+                summary = FrameProcessingSummary(
+                    frame_number=frame.frame_number,
+                    timestamp=frame.timestamp,
+                    detected_persons_count=len(context.detections),
+                    active_tracks_count=len(context.tracks),
+                    events_emitted_count=events_emitted,
+                    total_pipeline_latency_ms=pipeline_latency_ms,
+                )
+                self._last_async_summary = summary
+                return summary
+
+            else:
+                # No fresh result: do NOT call tracker or plugins!
+                if self._latest_async_context is None:
+                    context = SharedAnalyticsContext(
+                        frame=img_bgr,
+                        frame_index=frame.frame_number,
+                        camera_id=self._camera.camera_id,
+                        camera_name=self._camera.name,
+                        pipeline_id=f"pipeline_{self._camera.camera_id}",
+                        timestamp_utc=frame.timestamp,
+                    )
+                    context.detection_frame_index = None
+                    context.detection_timestamp = None
+                    context.detection_age_ms = None
+                    context.is_fresh = False
+                    setattr(context, "detection_status", "detection starting")
+
+                    if self._aggregator is not None:
+                        context.plugin_repository = self._aggregator.repository
+
+                    self.latest_frame_context = context
+                    self.last_context = context
+
+                    return FrameProcessingSummary(
+                        frame_number=frame.frame_number,
+                        timestamp=frame.timestamp,
+                        detected_persons_count=0,
+                        active_tracks_count=0,
+                        events_emitted_count=0,
+                        total_pipeline_latency_ms=0.0,
+                    )
+                else:
+                    held_ctx = self._latest_async_context
+                    det_ts = held_ctx.detection_timestamp
+                    det_age_ms = max(0.0, (frame.timestamp - det_ts) * 1000.0) if det_ts is not None else None
+
+                    context = SharedAnalyticsContext(
+                        frame=img_bgr,
+                        frame_index=frame.frame_number,
+                        camera_id=self._camera.camera_id,
+                        camera_name=self._camera.name,
+                        pipeline_id=f"pipeline_{self._camera.camera_id}",
+                        timestamp_utc=frame.timestamp,
+                    )
+                    context.tracks = held_ctx.tracks
+                    context.detections = held_ctx.detections
+                    context.pose_keypoints = held_ctx.pose_keypoints
+                    context.human_representations = held_ctx.human_representations
+                    context.human_states = held_ctx.human_states
+                    context.spatial_snapshot = held_ctx.spatial_snapshot
+                    context.zones = held_ctx.zones
+                    context.zone_results = held_ctx.zone_results
+                    context.detection_frame_index = held_ctx.detection_frame_index
+                    context.detection_timestamp = det_ts
+                    context.detection_age_ms = det_age_ms
+                    context.is_fresh = False
+                    if det_age_ms is not None and det_age_ms > 500.0:
+                        setattr(context, "detection_status", "detection stalled")
+                    elif det_age_ms is not None:
+                        setattr(context, "detection_status", f"det lag {int(det_age_ms)} ms")
+
+                    if self._aggregator is not None:
+                        context.plugin_repository = self._aggregator.repository
+
+                    self.latest_frame_context = context
+                    self.last_context = context
+
+                    return FrameProcessingSummary(
+                        frame_number=frame.frame_number,
+                        timestamp=frame.timestamp,
+                        detected_persons_count=len(context.detections),
+                        active_tracks_count=len(context.tracks),
+                        events_emitted_count=0,
+                        total_pipeline_latency_ms=0.0,
+                    )
+
+        # --- SYNC DETECTION MODE (Current behaviour, unchanged) ---
         # 1. Build unified SharedAnalyticsContext via ContextBuilder
         context = self._context_builder.build_context(
             frame=img_bgr,
@@ -549,6 +731,11 @@ class InferencePipeline:
             timestamp_utc=frame.timestamp,
         )
         context.timestamp_utc = frame.timestamp
+        context.detection_frame_index = frame.frame_number
+        context.detection_timestamp = frame.timestamp
+        context.detection_age_ms = 0.0
+        context.is_fresh = True
+        setattr(context, "detection_status", "det lag 0 ms")
         self.latest_frame_context = context
         self.last_context = context
 
@@ -568,6 +755,43 @@ class InferencePipeline:
             else (context.timestamp_utc if isinstance(context.timestamp_utc, (int, float)) else time.time())
         )
 
+        events_emitted = self._process_downstream_stages(context, frame, img_bgr, now_ts)
+
+        pipeline_latency_ms = (time.time() - start_time) * 1000.0
+
+        # TAHAP 7: Detector & Tracker Provenance Audit (Every 5 seconds in FORENSIC mode)
+        now = time.time()
+        if now - self._last_provenance_log_time >= 5.0:
+            self._last_provenance_log_time = now
+            if RuntimeLogger.is_forensic():
+                prov_msg = (
+                    f"[PROVENANCE AUDIT]\n"
+                    f"Camera            : {self._camera.camera_id}\n"
+                    f"Detector          : {self._detector.__class__.__name__}\n"
+                    f"Tracker           : {self._tracker.__class__.__name__}\n"
+                    f"Inference         : SUCCESS\n"
+                    f"Raw Detections    : {len(context.detections)}\n"
+                    f"Active Tracks     : {len(context.tracks)}"
+                )
+                logger.info(prov_msg)
+
+        return FrameProcessingSummary(
+            frame_number=frame.frame_number,
+            timestamp=frame.timestamp,
+            detected_persons_count=len(context.detections),
+            active_tracks_count=len(context.tracks),
+            events_emitted_count=events_emitted,
+            total_pipeline_latency_ms=pipeline_latency_ms,
+        )
+
+    def _process_downstream_stages(
+        self,
+        context: SharedAnalyticsContext,
+        frame: IngestedFrame,
+        img_bgr: np.ndarray,
+        now_ts: float,
+    ) -> int:
+        """Execute zone aggregation, plugins, and event dispatch once per detection result."""
         # 2. Execute Dynamic Plugin Framework with SharedAnalyticsContext
         if self._zone_events_aggregator is not None:
             setattr(context, "zone_event_aggregator", self._zone_events_aggregator)
@@ -716,35 +940,16 @@ class InferencePipeline:
             if hasattr(self._comm_manager, "enqueue"):
                 self._comm_manager.enqueue(evt)
 
-        pipeline_latency_ms = (time.time() - start_time) * 1000.0
-
-        # TAHAP 7: Detector & Tracker Provenance Audit (Every 5 seconds in FORENSIC mode)
-        now = time.time()
-        if now - self._last_provenance_log_time >= 5.0:
-            self._last_provenance_log_time = now
-            if RuntimeLogger.is_forensic():
-                prov_msg = (
-                    f"[PROVENANCE AUDIT]\n"
-                    f"Camera            : {self._camera.camera_id}\n"
-                    f"Detector          : {self._detector.__class__.__name__}\n"
-                    f"Tracker           : {self._tracker.__class__.__name__}\n"
-                    f"Inference         : SUCCESS\n"
-                    f"Raw Detections    : {len(context.detections)}\n"
-                    f"Active Tracks     : {len(context.tracks)}"
-                )
-                logger.info(prov_msg)
-
-        return FrameProcessingSummary(
-            frame_number=frame.frame_number,
-            timestamp=frame.timestamp,
-            detected_persons_count=len(context.detections),
-            active_tracks_count=len(context.tracks),
-            events_emitted_count=events_emitted,
-            total_pipeline_latency_ms=pipeline_latency_ms,
-        )
+        return events_emitted
 
     def stop(self) -> None:
         """Stop and release AI pipeline resources."""
+        if self._async_detector_worker is not None:
+            try:
+                self._async_detector_worker.stop()
+            except Exception as aw_exc:
+                logger.warning("Error stopping async detector worker: %s", aw_exc)
+
         if self._object_detection_worker is not None:
             try:
                 self._object_detection_worker.stop(timeout=2.0)

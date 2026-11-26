@@ -151,6 +151,7 @@ class FramePresentation:
     human_view_models: tuple[Any, ...] = ()
     plate_boxes: tuple[PresentedPlateBox, ...] = ()
     face_boxes: tuple[PresentedFaceBox, ...] = ()
+    detection_status: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -171,6 +172,7 @@ class OverlayData:
     human_view_models: tuple[Any, ...] = ()
     plate_boxes: tuple[PresentedPlateBox, ...] = ()
     face_boxes: tuple[PresentedFaceBox, ...] = ()
+    detection_status: str = ""
     created_at: float = 0.0
 
     @classmethod
@@ -191,6 +193,7 @@ class OverlayData:
             human_view_models=pres.human_view_models,
             plate_boxes=pres.plate_boxes,
             face_boxes=pres.face_boxes,
+            detection_status=pres.detection_status,
             created_at=time.time() if created_at is None else created_at,
         )
 

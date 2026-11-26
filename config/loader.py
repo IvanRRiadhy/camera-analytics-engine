@@ -186,6 +186,10 @@ class ConfigLoader:
                 f"'detector.imgsz' must be a multiple of 32 between 320 and 1920, got {imgsz}."
             )
 
+        mode = str(data.get("mode", "sync")).lower()
+        if mode not in ("sync", "async"):
+            raise ConfigValidationError(f"'detector.mode' must be 'sync' or 'async', got '{mode}'.")
+
         extra_params = data.get("extra_params", {})
         if not isinstance(extra_params, dict):
             raise ConfigValidationError("'detector.extra_params' must be a dictionary.")
@@ -197,6 +201,7 @@ class ConfigLoader:
             confidence_threshold=conf,
             iou_threshold=iou,
             imgsz=imgsz,
+            mode=mode,
             extra_params=dict(extra_params),
         )
 

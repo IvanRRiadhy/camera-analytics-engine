@@ -64,7 +64,32 @@ class FramePresentationBuilder:
         zone_occupancy_counts: dict[str, int] = {}
         confirmed_track_ids: set[int] = set()
 
-        if frame_context is not None and hasattr(frame_context, "tracks") and frame_context.tracks:
+        # Anti-misleading detection status (B5)
+        detection_status = ""
+        suppress_boxes = False
+        if frame_context is not None:
+            ctx_status = getattr(frame_context, "detection_status", None)
+            det_age = getattr(frame_context, "detection_age_ms", None)
+            det_ts = getattr(frame_context, "detection_timestamp", None)
+
+            if ctx_status is not None:
+                detection_status = ctx_status
+                if detection_status in ("detection starting", "detection stalled"):
+                    suppress_boxes = True
+            elif det_age is not None:
+                if det_age > 500.0:
+                    detection_status = "detection stalled"
+                    suppress_boxes = True
+                else:
+                    detection_status = f"det lag {int(det_age)} ms"
+            elif det_ts is None and not (getattr(frame_context, "tracks", None) or getattr(frame_context, "detections", None)):
+                detection_status = "detection starting"
+                suppress_boxes = True
+        else:
+            detection_status = "detection starting"
+            suppress_boxes = True
+
+        if not suppress_boxes and frame_context is not None and hasattr(frame_context, "tracks") and frame_context.tracks:
             for track in frame_context.tracks:
                 if isinstance(track, dict):
                     t_id = int(track.get("track_id", 1))
@@ -165,7 +190,10 @@ class FramePresentationBuilder:
         for zone in camera.zones.values():
             pts = tuple(PresentedPoint(x=p.x, y=p.y) for p in zone.points)
             occ_count = len(confirmed_track_ids)
-            z_label = f"{zone.name} | Occupancy: {occ_count}"
+            if suppress_boxes and detection_status in ("detection starting", "detection stalled"):
+                z_label = f"{zone.name} | {detection_status}"
+            else:
+                z_label = f"{zone.name} | Occupancy: {occ_count}"
             presented_zones.append(
                 PresentedZone(
                     zone_id=zone.zone_id,
@@ -314,4 +342,5 @@ class FramePresentationBuilder:
             human_view_models=tuple(human_vms),
             plate_boxes=tuple(plate_boxes),
             face_boxes=tuple(face_boxes),
+            detection_status=detection_status,
         )
