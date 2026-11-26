@@ -566,7 +566,7 @@ class InferencePipeline:
     @property
     def detector_fps(self) -> float:
         if self._async_detector_worker is not None:
-            return self._async_detector_worker.detector_fps
+            return self._async_detector_worker.average_detector_fps
         return 0.0
 
     @property

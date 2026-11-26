@@ -58,7 +58,9 @@ class AsyncDetectionWorker:
         self._detector_errors: int = 0
         self._detector_fps: float = 0.0
         self._detection_latencies_ms: list[float] = []
+        self._inference_times_ms: list[float] = []
 
+        self._start_time = time.time()
         self._last_fps_calc = time.time()
         self._fps_count = 0
 
@@ -88,7 +90,20 @@ class AsyncDetectionWorker:
     @property
     def detector_fps(self) -> float:
         with self._lock:
-            return self._detector_fps
+            if self._detector_fps > 0.0:
+                return self._detector_fps
+            elapsed = time.time() - self._start_time
+            if elapsed > 0.0 and self._completed_count > 0:
+                return float(self._completed_count / elapsed)
+            return 0.0
+
+    @property
+    def average_detector_fps(self) -> float:
+        with self._lock:
+            elapsed = time.time() - self._start_time
+            if elapsed > 0.0 and self._completed_count > 0:
+                return float(self._completed_count / elapsed)
+            return 0.0
 
     @property
     def completed_count(self) -> int:
@@ -132,6 +147,19 @@ class AsyncDetectionWorker:
             arr = np.array(self._detection_latencies_ms, dtype=np.float64)
             return (float(np.mean(arr)), float(np.percentile(arr, 95)))
 
+    def get_inference_stats(self) -> dict[str, float]:
+        """Return (mean, p50, p95, max) of detector inference time in milliseconds."""
+        with self._lock:
+            if not self._inference_times_ms:
+                return {"mean": 0.0, "p50": 0.0, "p95": 0.0, "max": 0.0}
+            arr = np.array(self._inference_times_ms, dtype=np.float64)
+            return {
+                "mean": float(np.mean(arr)),
+                "p50": float(np.percentile(arr, 50)),
+                "p95": float(np.percentile(arr, 95)),
+                "max": float(np.max(arr)),
+            }
+
     def _worker_loop(self) -> None:
         """Background worker thread executing detector inference."""
         while not self._stop_event.is_set():
@@ -164,6 +192,7 @@ class AsyncDetectionWorker:
                     self._completed_count += 1
                     self._fps_count += 1
                     self._detection_latencies_ms.append(latency_ms)
+                    self._inference_times_ms.append(det_ms)
 
                     now = time.time()
                     if now - self._last_fps_calc >= 1.0:

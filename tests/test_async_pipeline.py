@@ -426,6 +426,34 @@ class TestAsyncPipeline(unittest.TestCase):
         worker.stop()
         self.assertFalse(worker.is_alive)
 
+    def test_detector_fps_and_inference_stats_tracking(self) -> None:
+        """AsyncDetectionWorker accurately tracks completed count, detector_fps, and inference time percentiles."""
+        detector = FakeControllableDetector(delay_s=0.01)
+        worker = AsyncDetectionWorker(detector=detector, camera_id="stats_cam")
+        dummy = np.zeros((10, 10, 3), dtype=np.uint8)
+
+        try:
+            for i in range(1, 6):
+                worker.submit(dummy, frame_index=i, timestamp_utc=float(i))
+                time.sleep(0.02)  # Give detector time to finish each frame
+
+            deadline = time.time() + 2.0
+            while worker.completed_count < 5 and time.time() < deadline:
+                time.sleep(0.01)
+
+            self.assertEqual(worker.completed_count, 5)
+            self.assertGreater(worker.average_detector_fps, 0.0)
+
+            stats = worker.get_inference_stats()
+            self.assertGreater(stats["mean"], 0.0)
+            self.assertGreater(stats["p50"], 0.0)
+            self.assertGreater(stats["p95"], 0.0)
+            self.assertGreater(stats["max"], 0.0)
+            self.assertGreaterEqual(stats["max"], stats["p95"])
+            self.assertGreaterEqual(stats["p95"], stats["p50"])
+        finally:
+            worker.stop()
+
 
 if __name__ == "__main__":
     unittest.main()
