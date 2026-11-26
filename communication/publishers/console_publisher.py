@@ -56,6 +56,15 @@ class ConsolePublisher(EventPublisher):
             lo = plugins.get("loitering", {})
 
             pc_curr = pc.get("current", pc.get("summary", {}).get("current", 0))
+            pc_stale = bool(pc.get("stale", pc.get("summary", {}).get("stale", False)))
+            pc_smoothed = pc.get("current_smoothed", pc.get("currentSmoothed", pc.get("summary", {}).get("current_smoothed", pc.get("summary", {}).get("currentSmoothed", None))))
+
+            pc_curr_str = f"{pc_curr} (stale)" if pc_stale else f"{pc_curr}"
+            people_part = f"People {pc_curr_str}"
+            if pc_smoothed is not None:
+                sm_val = f"{pc_smoothed:.1f}" if isinstance(pc_smoothed, (int, float)) else f"{pc_smoothed}"
+                people_part += f" (smoothed {sm_val})"
+
             qd_len = qd.get("queueLength", qd.get("summary", {}).get("queueLength", 0))
             lo_act = lo.get("active", lo.get("summary", {}).get("active", 0))
 
@@ -65,7 +74,7 @@ class ConsolePublisher(EventPublisher):
             else:
                 time_str = datetime.now().strftime("%H:%M:%S")
 
-            line = f"[{time_str}] {cam_id} | FPS {fps} | People {pc_curr} | Queue {qd_len} | Loitering {lo_act}"
+            line = f"[{time_str}] {cam_id} | FPS {fps} | {people_part} | Queue {qd_len} | Loitering {lo_act}"
             print(line, file=sys.stdout, flush=True)
 
             latency_ms = (time.time() - t_start) * 1000.0

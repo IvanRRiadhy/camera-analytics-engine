@@ -469,8 +469,15 @@ class LogPublisher(EventPublisher):
         lo = plugins.get("loitering", {})
 
         pc_curr = pc.get("current", pc.get("summary", {}).get("current", 0))
+        pc_stale = bool(pc.get("stale", pc.get("summary", {}).get("stale", False)))
+        pc_smoothed = pc.get("current_smoothed", pc.get("currentSmoothed", pc.get("summary", {}).get("current_smoothed", pc.get("summary", {}).get("currentSmoothed", None))))
+
         pc_ent = pc.get("entered", pc.get("summary", {}).get("entered", 0))
         pc_ext = pc.get("exited", pc.get("summary", {}).get("exited", 0))
+
+        pc_curr_str = f"{pc_curr} (stale)" if pc_stale else f"{pc_curr}"
+        pc_ent_str = "n/a" if pc_ent is None else f"{pc_ent}"
+        pc_ext_str = "n/a" if pc_ext is None else f"{pc_ext}"
 
         qd_len = qd.get("queueLength", qd.get("summary", {}).get("queueLength", 0))
         lo_act = lo.get("active", lo.get("summary", {}).get("active", 0))
@@ -489,9 +496,14 @@ class LogPublisher(EventPublisher):
             f"  Tracker   : {trk:.1f} ms",
             "",
             "People",
-            f"  Current : {pc_curr}",
-            f"  Entered : {pc_ent}",
-            f"  Exited  : {pc_ext}",
+            f"  Current : {pc_curr_str}",
+        ]
+        if pc_smoothed is not None:
+            sm_val = f"{pc_smoothed:.1f}" if isinstance(pc_smoothed, (int, float)) else f"{pc_smoothed}"
+            lines.append(f"  Smoothed: {sm_val}")
+        lines.extend([
+            f"  Entered : {pc_ent_str}",
+            f"  Exited  : {pc_ext_str}",
             "",
             "Queue",
             f"  Length  : {qd_len}",
@@ -499,7 +511,7 @@ class LogPublisher(EventPublisher):
             "Loitering",
             f"  Active  : {lo_act}",
             "---------------------------------------------------------",
-        ]
+        ])
         return "\n".join(lines)
 
     def on_stop(self) -> None:

@@ -300,7 +300,7 @@ Notice the `human.tracks` structure includes linked identity fields:
     "engineVersion": "1.5.0"
   },
   "plugins": {
-    "peopleCounting": { "current": 3, "entered": null, "exited": null },
+    "peopleCounting": { "current": 3, "current_smoothed": 2.8, "entered": null, "exited": null, "stale": true },
     "queueDetection": { "queueLength": 0, "waitingPeople": 0 },
     "loitering": { "active": 1, "trackIds": [20] }
   },
@@ -323,3 +323,18 @@ Notice the `human.tracks` structure includes linked identity fields:
   }
 }
 ```
+
+### People Counting Plugin Telemetry Fields
+
+When `peopleCounting` is active in `plugins`, its telemetry block provides the following fields:
+
+| Field | Type | Description |
+|---|---|---|
+| `current` | `integer` | Instantaneous occupancy count of confirmed active persons in the current frame. |
+| `current_smoothed` | `float` (optional) | Exponential moving average / smoothed occupancy count. |
+| `peak_concurrent` | `integer` (optional) | Peak concurrent occupancy observed during the aggregation interval. |
+| `entered` | `integer \| null` | Cumulative entries counted by zone events aggregator (`null` when no crossing lines/zones configured). |
+| `exited` | `integer \| null` | Cumulative exits counted by zone events aggregator (`null` when no crossing lines/zones configured). |
+| `interval_start_utc` | `string` (optional) | ISO-8601 UTC timestamp marking the start of the current aggregation interval. |
+| `timestamp_utc` | `string` (optional) | ISO-8601 UTC timestamp of the measurement. |
+| `stale` | `boolean` (optional) | Present and `true` only when the latest detection is stale (> limit ms); absent means fresh. |
