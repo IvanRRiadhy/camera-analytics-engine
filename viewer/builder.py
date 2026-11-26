@@ -64,15 +64,18 @@ class FramePresentationBuilder:
         zone_occupancy_counts: dict[str, int] = {}
         confirmed_track_ids: set[int] = set()
 
-        # Anti-misleading detection status (B5)
+        # Anti-misleading detection status (B5) - Produced only in async mode
         detection_status = ""
         suppress_boxes = False
-        if frame_context is not None:
+        is_async = bool(
+            getattr(frame_context, "is_async", False)
+            or (getattr(frame_context, "detection_status", "") in ("detection starting", "detection stalled") or "det lag" in getattr(frame_context, "detection_status", ""))
+        )
+        if is_async and frame_context is not None:
             ctx_status = getattr(frame_context, "detection_status", None)
             det_age = getattr(frame_context, "detection_age_ms", None)
-            det_ts = getattr(frame_context, "detection_timestamp", None)
 
-            if ctx_status is not None:
+            if ctx_status is not None and ctx_status:
                 detection_status = ctx_status
                 if detection_status in ("detection starting", "detection stalled"):
                     suppress_boxes = True
@@ -82,12 +85,9 @@ class FramePresentationBuilder:
                     suppress_boxes = True
                 else:
                     detection_status = f"det lag {int(det_age)} ms"
-            elif det_ts is None and not (getattr(frame_context, "tracks", None) or getattr(frame_context, "detections", None)):
+            else:
                 detection_status = "detection starting"
                 suppress_boxes = True
-        else:
-            detection_status = "detection starting"
-            suppress_boxes = True
 
         if not suppress_boxes and frame_context is not None and hasattr(frame_context, "tracks") and frame_context.tracks:
             for track in frame_context.tracks:

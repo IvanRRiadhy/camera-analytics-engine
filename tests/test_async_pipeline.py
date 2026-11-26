@@ -323,10 +323,41 @@ class TestAsyncPipeline(unittest.TestCase):
 
             self.assertEqual(tracker.track_calls, 3)
             self.assertTrue(pipeline.latest_frame_context.is_fresh)
-            self.assertEqual(pipeline.latest_frame_context.detection_status, "det lag 0 ms")
+            self.assertEqual(pipeline.latest_frame_context.detection_status, "")
             self.assertIsNone(pipeline.async_detector_worker)
         finally:
             pipeline.stop()
+
+    def test_sync_mode_zero_tracks_zero_detections_no_status_boxes_allowed(self) -> None:
+        """In sync mode, an empty scene (0 tracks, 0 detections) produces no status text and allows boxes."""
+        from camera_analytics.viewer.builder import FramePresentationBuilder
+        from camera_analytics.viewer.renderer import OverlayRenderer
+
+        dummy_frame = make_frame(np.zeros((10, 10, 3), dtype=np.uint8), frame_number=1, timestamp=1.0)
+        cam = Camera(camera_id="cam_sync", name="Sync Camera", source="test.mp4")
+
+        class DummySyncEmptyContext:
+            tracks = []
+            detections = []
+            pose_keypoints = []
+            is_async = False
+            detection_status = ""
+            detection_timestamp = 1.0
+            detection_age_ms = 0.0
+            is_fresh = True
+
+        pres = FramePresentationBuilder.build(
+            frame=dummy_frame,
+            camera=cam,
+            frame_context=DummySyncEmptyContext,
+            summary=None,
+        )
+
+        self.assertEqual(pres.detection_status, "")
+
+        renderer = OverlayRenderer()
+        canvas = renderer.render(pres)
+        self.assertIsNotNone(canvas)
 
     def test_shutdown_joins_thread(self) -> None:
         """Stopping AsyncDetectionWorker stops and joins daemon thread cleanly."""

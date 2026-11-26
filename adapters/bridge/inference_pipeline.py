@@ -607,6 +607,7 @@ class InferencePipeline:
                 age_ms = max(0.0, (frame.timestamp - fresh_result.timestamp_utc) * 1000.0)
                 context.detection_age_ms = age_ms
                 context.is_fresh = True
+                setattr(context, "is_async", True)
                 if age_ms > 500.0:
                     setattr(context, "detection_status", "detection stalled")
                 else:
@@ -660,6 +661,7 @@ class InferencePipeline:
                     context.detection_age_ms = None
                     context.is_fresh = False
                     setattr(context, "detection_status", "detection starting")
+                    setattr(context, "is_async", True)
 
                     if self._aggregator is not None:
                         context.plugin_repository = self._aggregator.repository
@@ -704,6 +706,7 @@ class InferencePipeline:
                         setattr(context, "detection_status", "detection stalled")
                     elif det_age_ms is not None:
                         setattr(context, "detection_status", f"det lag {int(det_age_ms)} ms")
+                    setattr(context, "is_async", True)
 
                     if self._aggregator is not None:
                         context.plugin_repository = self._aggregator.repository
@@ -735,7 +738,8 @@ class InferencePipeline:
         context.detection_timestamp = frame.timestamp
         context.detection_age_ms = 0.0
         context.is_fresh = True
-        setattr(context, "detection_status", "det lag 0 ms")
+        setattr(context, "detection_status", "")
+        setattr(context, "is_async", False)
         self.latest_frame_context = context
         self.last_context = context
 

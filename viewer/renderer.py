@@ -117,9 +117,10 @@ class OverlayRenderer:
             draw_boxes_allowed = (overlay_obj is not None) and (not is_stale)
             cam_disp_name = camera_name or (getattr(overlay_obj, "camera_name", "") if overlay_obj else "")
 
-        # Anti-misleading detection status (B5)
+        # Anti-misleading detection status (B5) - Produced only in async mode
         status_text = getattr(overlay_obj, "detection_status", "") if overlay_obj else ""
-        if not status_text:
+        is_async = bool(getattr(overlay_obj, "is_async", False) or status_text in ("detection stalled", "detection starting") or "det lag" in status_text)
+        if not status_text and is_async:
             if is_stale:
                 status_text = "detection stalled"
             elif overlay_obj is None:
