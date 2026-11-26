@@ -248,8 +248,9 @@ def test_people_counting_plugin_disabled_parity():
     st = repo.get_state("peopleCounting", PeopleCountingState)
     assert st is not None
     assert st.current == 2
-    assert st.entered == 2
-    assert st.exited == 0
+    assert st.entered is None
+    assert st.exited is None
+    assert plugin.total_in == 2
 
     z_metrics = repo.get_zone_metrics("peopleCounting")
     assert "zone_lobby" in z_metrics

@@ -64,6 +64,16 @@ class PipelineAnalyticsAggregator:
                     "entered": raw_state.entered,
                     "exited": raw_state.exited,
                 }
+                if raw_state.current_smoothed is not None:
+                    summary_metrics["current_smoothed"] = raw_state.current_smoothed
+                if raw_state.peak_concurrent is not None:
+                    summary_metrics["peak_concurrent"] = raw_state.peak_concurrent
+                if raw_state.interval_start_utc is not None:
+                    summary_metrics["interval_start_utc"] = raw_state.interval_start_utc
+                if raw_state.timestamp_utc is not None:
+                    summary_metrics["timestamp_utc"] = raw_state.timestamp_utc
+                if raw_state.stale:
+                    summary_metrics["stale"] = raw_state.stale
                 legacy_metrics = {**summary_metrics}
             elif isinstance(raw_state, QueueDetectionState):
                 summary_metrics = {

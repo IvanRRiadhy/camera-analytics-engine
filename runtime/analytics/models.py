@@ -73,6 +73,9 @@ class PeopleCountingState:
     current: int
     entered: Optional[int] = None
     exited: Optional[int] = None
+    current_smoothed: Optional[float] = None
+    peak_concurrent: Optional[int] = None
+    interval_start_utc: Optional[float] = None
     timestamp_utc: Optional[float] = None
     stale: bool = False
 
@@ -139,13 +142,27 @@ class CameraAnalyticsSnapshot:
 
         # 2. Backward compatibility fallback for legacy readers if plugin_states empty
         if "peopleCounting" not in plugins_dict and self.people_counting is not None:
-            plugins_dict["peopleCounting"] = {
-                "summary": {"current": self.people_counting.current, "entered": self.people_counting.entered, "exited": self.people_counting.exited},
-                "byZone": {},
-                "byCamera": {self.camera_id: {"cameraId": self.camera_id, "cameraName": self.camera_id, "metrics": {"current": self.people_counting.current}}},
+            pc_summary = {
                 "current": self.people_counting.current,
                 "entered": self.people_counting.entered,
                 "exited": self.people_counting.exited,
+            }
+            if self.people_counting.current_smoothed is not None:
+                pc_summary["current_smoothed"] = self.people_counting.current_smoothed
+            if self.people_counting.peak_concurrent is not None:
+                pc_summary["peak_concurrent"] = self.people_counting.peak_concurrent
+            if self.people_counting.interval_start_utc is not None:
+                pc_summary["interval_start_utc"] = self.people_counting.interval_start_utc
+            if self.people_counting.timestamp_utc is not None:
+                pc_summary["timestamp_utc"] = self.people_counting.timestamp_utc
+            if self.people_counting.stale:
+                pc_summary["stale"] = self.people_counting.stale
+
+            plugins_dict["peopleCounting"] = {
+                "summary": pc_summary,
+                "byZone": {},
+                "byCamera": {self.camera_id: {"cameraId": self.camera_id, "cameraName": self.camera_id, "metrics": {"current": self.people_counting.current}}},
+                **pc_summary,
             }
 
         if "queueDetection" not in plugins_dict and self.queue_detection is not None:

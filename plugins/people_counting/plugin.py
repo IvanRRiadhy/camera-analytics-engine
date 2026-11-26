@@ -24,13 +24,48 @@ class PeopleCountingPlugin(BaseAnalyticsPlugin):
         self.total_out = 0
         self._last_published_in = -1
         self._last_published_out = -1
+        self.smoothing_window_seconds: float = 1.0
+        self.interval_seconds: float = 300.0
+        self._count_history: list[tuple[float, int]] = []
+        self.interval_start_utc: Optional[float] = None
+        self.peak_concurrent: Optional[int] = None
+
+    def initialize(self, context: Any) -> bool:
+        res = super().initialize(context)
+        cfg = getattr(context, "config", {}) or {}
+        if isinstance(cfg, dict):
+            if "smoothing_window_seconds" in cfg:
+                self.smoothing_window_seconds = float(cfg["smoothing_window_seconds"])
+            if "interval_seconds" in cfg:
+                self.interval_seconds = float(cfg["interval_seconds"])
+        return res
 
     def process(self, context: SharedAnalyticsContext) -> list[BaseRuntimeEvent]:
         """Process pre-computed tracks & detections from SharedAnalyticsContext."""
         start_t = time.perf_counter()
 
-        person_count = context.active_person_count
+        ts = float(context.timestamp_utc) if context.timestamp_utc is not None else time.time()
+        person_count = int(context.active_person_count)
         self.total_in = max(self.total_in, person_count)
+
+        # 1. Causal Median Smoothing over smoothing_window_seconds using context timestamps
+        cutoff_t = ts - self.smoothing_window_seconds
+        self._count_history = [(t, c) for t, c in self._count_history if t >= cutoff_t]
+        self._count_history.append((ts, person_count))
+
+        window_counts = sorted(c for _, c in self._count_history)
+        n_win = len(window_counts)
+        if n_win % 2 == 1:
+            current_smoothed = float(window_counts[n_win // 2])
+        else:
+            current_smoothed = float((window_counts[n_win // 2 - 1] + window_counts[n_win // 2]) / 2.0)
+
+        # 2. Peak Concurrent count within interval_seconds with boundary reset
+        if self.interval_start_utc is None or (ts - self.interval_start_utc) >= self.interval_seconds:
+            self.interval_start_utc = ts
+            self.peak_concurrent = person_count
+        else:
+            self.peak_concurrent = max(self.peak_concurrent, person_count)
 
         # Update PluginStateRepository with strongly typed PeopleCountingState
         if hasattr(context, "plugin_repository") and context.plugin_repository is not None:
@@ -49,6 +84,9 @@ class PeopleCountingPlugin(BaseAnalyticsPlugin):
                     current=person_count,
                     entered=None,
                     exited=None,
+                    current_smoothed=current_smoothed,
+                    peak_concurrent=self.peak_concurrent,
+                    interval_start_utc=self.interval_start_utc,
                     timestamp_utc=det_ts,
                     stale=is_stale,
                 )
@@ -81,10 +119,14 @@ class PeopleCountingPlugin(BaseAnalyticsPlugin):
                         },
                     )
             else:
+                # Stop publishing peak as entered: publish None without a line/zone source
                 st = PeopleCountingState(
                     current=person_count,
-                    entered=self.total_in,
-                    exited=self.total_out,
+                    entered=None,
+                    exited=None,
+                    current_smoothed=current_smoothed,
+                    peak_concurrent=self.peak_concurrent,
+                    interval_start_utc=self.interval_start_utc,
                     timestamp_utc=det_ts,
                     stale=is_stale,
                 )
