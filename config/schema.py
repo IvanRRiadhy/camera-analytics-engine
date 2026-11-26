@@ -68,6 +68,7 @@ class DetectorConfig:
         device: Compute device ('cuda', 'cpu', 'mps').
         confidence_threshold: Minimum detection confidence.
         iou_threshold: IoU threshold for NMS.
+        imgsz: Inference input image size (multiple of 32, 320..1920).
         extra_params: Additional detector parameters.
     """
 
@@ -76,6 +77,7 @@ class DetectorConfig:
     device: str = "cpu"
     confidence_threshold: float = 0.5
     iou_threshold: float = 0.45
+    imgsz: int = 640
     extra_params: dict[str, Any] = field(default_factory=dict)
 
 

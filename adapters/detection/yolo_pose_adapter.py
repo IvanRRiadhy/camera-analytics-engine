@@ -81,10 +81,12 @@ class YOLOPoseAdapter(DetectorPort):
         self,
         confidence_threshold: float = 0.5,
         iou_threshold: float = 0.45,
+        imgsz: int = 640,
         sleep_fn: Optional[Callable[[float], None]] = None,
     ) -> None:
         self._confidence_threshold = confidence_threshold
         self._iou_threshold = iou_threshold
+        self._imgsz = imgsz
         self._sleep_fn = sleep_fn if sleep_fn is not None else time.sleep
         self._model: Any = None
         self._device: str = "cpu"
@@ -95,6 +97,11 @@ class YOLOPoseAdapter(DetectorPort):
     def name(self) -> str:
         """Detector name."""
         return "yolo_pose"
+
+    @property
+    def imgsz(self) -> int:
+        """Image size used for inference."""
+        return self._imgsz
 
     @property
     def is_loaded(self) -> bool:
@@ -224,6 +231,7 @@ class YOLOPoseAdapter(DetectorPort):
                 frame,
                 conf=self._confidence_threshold,
                 iou=self._iou_threshold,
+                imgsz=self._imgsz,
                 device=self._device,
                 verbose=False,
             )

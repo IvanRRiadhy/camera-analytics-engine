@@ -176,6 +176,16 @@ class ConfigLoader:
         if not (0.0 <= iou <= 1.0):
             raise ConfigValidationError("'detector.iou_threshold' must be between 0.0 and 1.0.")
 
+        try:
+            imgsz = int(data.get("imgsz", 640))
+        except (ValueError, TypeError):
+            raise ConfigValidationError("'detector.imgsz' must be an integer.")
+
+        if imgsz < 320 or imgsz > 1920 or (imgsz % 32 != 0):
+            raise ConfigValidationError(
+                f"'detector.imgsz' must be a multiple of 32 between 320 and 1920, got {imgsz}."
+            )
+
         extra_params = data.get("extra_params", {})
         if not isinstance(extra_params, dict):
             raise ConfigValidationError("'detector.extra_params' must be a dictionary.")
@@ -186,6 +196,7 @@ class ConfigLoader:
             device=device,
             confidence_threshold=conf,
             iou_threshold=iou,
+            imgsz=imgsz,
             extra_params=dict(extra_params),
         )
 

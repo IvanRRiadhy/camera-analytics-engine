@@ -66,6 +66,7 @@ class InferencePipeline:
         module_settings: Optional[dict[str, Any]] = None,
         engine_id: Optional[str] = None,
         object_detection_worker: Optional[ObjectDetectionWorker] = None,
+        config: Optional[Any] = None,
     ) -> None:
         self._camera = camera
         self._gpu_id = gpu_id
@@ -74,6 +75,7 @@ class InferencePipeline:
         self._aggregator = aggregator
         self._module_settings = module_settings or {}
         self._engine_id = engine_id
+        self._config = config
         self._detector = detector or self._create_default_detector()
         self._tracker = tracker or self._create_default_tracker()
         self._comm_manager = comm_manager or CommunicationManager.get_instance()
@@ -418,8 +420,33 @@ class InferencePipeline:
             model_file = "yolo26m-pose.pt" if rm.resolve_model_path("yolo26m-pose.pt").exists() else "yolov8n-pose.pt"
             weights = str(rm.resolve_model_path(model_file))
             device = "cuda" if has_cuda else "cpu"
-            adapter = YOLOPoseAdapter(confidence_threshold=0.5, iou_threshold=0.45)
+
+            conf = 0.5
+            iou = 0.45
+            imgsz = 640
+
+            if self._config is not None and getattr(self._config, "detector", None) is not None:
+                det_cfg = self._config.detector
+                conf = float(getattr(det_cfg, "confidence_threshold", 0.5))
+                iou = float(getattr(det_cfg, "iou_threshold", 0.45))
+                imgsz = int(getattr(det_cfg, "imgsz", 640))
+            elif hasattr(self, "_module_settings") and isinstance(self._module_settings, dict) and "detector" in self._module_settings:
+                d_cfg = self._module_settings["detector"]
+                if isinstance(d_cfg, dict):
+                    conf = float(d_cfg.get("confidence_threshold", conf))
+                    iou = float(d_cfg.get("iou_threshold", iou))
+                    imgsz = int(d_cfg.get("imgsz", imgsz))
+
+            adapter = YOLOPoseAdapter(confidence_threshold=conf, iou_threshold=iou, imgsz=imgsz)
             adapter.load(weights, device=device)
+            logger.info(
+                "[+] Production AI Detector Initialized: '%s' on %s (confidence=%.2f, imgsz=%d, iou=%.2f)",
+                model_file,
+                device.upper(),
+                conf,
+                imgsz,
+                iou,
+            )
             return adapter
         except Exception as exc:
             msg = (

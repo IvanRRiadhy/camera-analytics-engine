@@ -503,6 +503,20 @@ class StandaloneConfigurationProvider(ConfigurationProvider):
                 overlay_max_age_ms=float(viewer_dict.get("overlay_max_age_ms", 500.0)),
             )
 
+            detector_dict = cam_data.get("detector") if isinstance(cam_data.get("detector"), dict) else (
+                raw_data.get("detector") if isinstance(raw_data.get("detector"), dict) else {}
+            )
+            merged_det = dict(detector_dict)
+            if "device" not in merged_det:
+                merged_det["device"] = device
+            from camera_analytics.config.loader import ConfigLoader
+            detector_cfg = ConfigLoader._load_detector(merged_det)
+
+            tracker_dict = cam_data.get("tracker") if isinstance(cam_data.get("tracker"), dict) else (
+                raw_data.get("tracker") if isinstance(raw_data.get("tracker"), dict) else {}
+            )
+            tracker_cfg = ConfigLoader._load_tracker(tracker_dict)
+
             app_cfg = AppConfig(
                 camera=CameraConfig(
                     camera_id=cam_id,
@@ -513,8 +527,8 @@ class StandaloneConfigurationProvider(ConfigurationProvider):
                     metadata=cam_metadata,
                 ),
                 source=SourceConfig(source_type="rtsp", uri=rtsp_url, params=source_params),
-                detector=DetectorConfig(device=device),
-                tracker=TrackerConfig(),
+                detector=detector_cfg,
+                tracker=tracker_cfg,
                 analytics=AnalyticsConfig(
                     enabled_modules=resolved_enabled_modules,
                     module_settings=cam_module_settings,

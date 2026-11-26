@@ -339,6 +339,7 @@ def main(max_run_sec: Optional[float] = None) -> int:
             enabled_modules=enabled_mods,
             module_settings=mod_settings,
             engine_id=getattr(context, "engine_id", None),
+            config=getattr(pipe_inst.config, "app", None),
         )
 
         e_worker = PipelineExecutionWorker(
