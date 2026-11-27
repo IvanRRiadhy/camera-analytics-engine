@@ -147,8 +147,10 @@ class RuleBasedFallScorer:
             torso_angle_deg = None
             if aspect_ratio >= self.aspect_ratio_lying:
                 pose_class = "LYING_POSE"
-            else:
+            elif aspect_ratio <= 0.85:
                 pose_class = "UPRIGHT"
+            else:
+                pose_class = "INTERMEDIATE"
 
         return FallPostureResult(
             pose_class=pose_class,
@@ -292,6 +294,7 @@ class FallDetectionPlugin(BaseAnalyticsPlugin):
                     if isinstance(c, dict):
                         cfg_dict = c
 
+        self.config = cfg_dict
         self._enabled = self._safe_bool(cfg_dict.get("enabled"), False)
         self._enabled_alerts = self._safe_bool(cfg_dict.get("enabled_alerts"), False)
 
@@ -329,7 +332,7 @@ class FallDetectionPlugin(BaseAnalyticsPlugin):
         self._falling_timeout_seconds = self._safe_float(cfg_dict.get("falling_timeout_seconds"), 2.0, min_v=0.5, max_v=10.0)
         self._lying_confirm_seconds = self._safe_float(cfg_dict.get("lying_confirm_seconds"), 3.0, min_v=0.2, max_v=60.0)
         self._lying_direct_confirm_seconds = self._safe_float(cfg_dict.get("lying_direct_confirm_seconds"), 5.0, min_v=0.5, max_v=60.0)
-        self._still_displacement_bh = self._safe_float(cfg_dict.get("still_displacement_bh"), 0.15, min_v=0.01, max_v=1.0)
+        self._still_displacement_bh = self._safe_float(cfg_dict.get("still_displacement_bh"), 0.15, min_v=0.01, max_v=3.0)
         self._recovery_seconds = self._safe_float(cfg_dict.get("recovery_seconds"), 2.0, min_v=0.2, max_v=30.0)
         self._lost_track_timeout_seconds = self._safe_float(cfg_dict.get("lost_track_timeout_seconds"), 5.0, min_v=0.5, max_v=60.0)
         self._min_track_age_seconds = self._safe_float(cfg_dict.get("min_track_age_seconds"), 1.5, min_v=0.0, max_v=30.0)
