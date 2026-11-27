@@ -503,6 +503,14 @@ class InferencePipeline:
         pipeline_id = f"pipeline_{self._camera.camera_id}"
         snapshots_active = bool(self._snapshot_config and self._snapshot_config.save_snapshot)
         mod_settings_copy = dict(self._module_settings) if isinstance(self._module_settings, dict) else {}
+
+        # Apply camera position perspective profile if position is specified
+        cam_pos = getattr(self._camera, "position", "eye_level")
+        if not cam_pos and isinstance(getattr(self._camera, "metadata", None), dict):
+            cam_pos = self._camera.metadata.get("position", "eye_level")
+        from camera_analytics.config.camera_profiles import apply_position_profile
+        mod_settings_copy = apply_position_profile(mod_settings_copy, cam_pos)
+
         if snapshots_active:
             mod_settings_copy["snapshots_enabled"] = True
             if "face_matching" in mod_settings_copy and isinstance(mod_settings_copy["face_matching"], dict):
