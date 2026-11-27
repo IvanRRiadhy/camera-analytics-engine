@@ -69,6 +69,7 @@ class RunningDetectionPlugin(BaseAnalyticsPlugin):
             run_cfg = mod_settings["running_detection"]
         else:
             run_cfg = mod_settings
+        self.config = run_cfg
 
         if isinstance(run_cfg, dict):
             self.enabled = bool(run_cfg.get("enabled", False))
@@ -80,6 +81,7 @@ class RunningDetectionPlugin(BaseAnalyticsPlugin):
             self.min_duration_s = float(run_cfg.get("min_duration_seconds", 1.0))
             self.min_track_age_s = float(run_cfg.get("min_track_age_seconds", 1.5))
             self.cooldown_s = float(run_cfg.get("cooldown_seconds", 10.0))
+            self.min_body_height_px = float(run_cfg.get("min_body_height_px", 25.0))
             self.rule_id = str(run_cfg.get("rule_id", "running_detection"))
 
         self._alert_helper = AlertLifecycleHelper(
@@ -146,6 +148,8 @@ class RunningDetectionPlugin(BaseAnalyticsPlugin):
                 if getattr(kin, "speed_unit", None) == "px_per_s":
                     continue
                 if getattr(kin, "track_age_s", 0.0) < self.min_track_age_s:
+                    continue
+                if getattr(kin, "body_height_px", 0.0) < self.min_body_height_px:
                     continue
 
                 # Speed source resolution (auto = mps if calibrated else bh)
