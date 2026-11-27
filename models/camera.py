@@ -62,6 +62,7 @@ class Camera:
     raw_zones_payload: list[dict[str, object]] = field(default_factory=list)
     status: CameraStatus = CameraStatus.OFFLINE
     description: str = ""
+    position: str = "eye_level"
     metadata: dict[str, object] = field(default_factory=dict)
 
     @property

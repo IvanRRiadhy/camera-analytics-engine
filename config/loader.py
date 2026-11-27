@@ -22,7 +22,9 @@ from camera_analytics.config.schema import (
     TrackerConfig,
     ViewerConfig,
 )
-from camera_analytics.models.zone import Zone
+from typing import TYPE_CHECKING
+if TYPE_CHECKING:
+    from camera_analytics.models.zone import Zone
 
 logger = logging.getLogger(__name__)
 
@@ -114,6 +116,7 @@ class ConfigLoader:
         if fps <= 0:
             raise ConfigValidationError("'camera.fps' must be greater than 0.")
 
+        from camera_analytics.models.zone import Zone
         zones_raw = data.get("zones", ())
         zones_list: list[Zone] = []
         if isinstance(zones_raw, (list, tuple)):
@@ -125,12 +128,15 @@ class ConfigLoader:
         else:
             raise ConfigValidationError("'camera.zones' must be a list or tuple of Zone objects.")
 
+        position = str(data.get("position", "eye_level")).strip().lower()
+
         return CameraConfig(
             camera_id=camera_id,
             name=name,
             resolution=resolution,
             fps=fps,
             zones=tuple(zones_list),
+            position=position,
         )
 
     @classmethod

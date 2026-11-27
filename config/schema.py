@@ -40,6 +40,7 @@ class CameraConfig:
     fps: float = 30.0
     zones: tuple[Zone, ...] = ()
     raw_zones_payload: tuple[dict[str, Any], ...] = ()
+    position: str = "eye_level"
     metadata: dict[str, Any] = field(default_factory=dict)
 
 

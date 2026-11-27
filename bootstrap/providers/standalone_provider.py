@@ -349,6 +349,7 @@ class StandaloneConfigurationProvider(ConfigurationProvider):
             elif "metadata" in cam_data and isinstance(cam_data["metadata"], dict):
                 cam_metadata.update(cam_data["metadata"])
 
+            cam_position = str(cam_data.get("position", "eye_level")).strip().lower()
             camera_obj = Camera(
                 camera_id=cam_id,
                 name=cam_name,
@@ -357,14 +358,17 @@ class StandaloneConfigurationProvider(ConfigurationProvider):
                 zones=zones_dict,
                 raw_zones_payload=loaded_raw_zones,
                 status=CameraStatus.ONLINE,
+                position=cam_position,
                 metadata=cam_metadata,
             )
             cameras_map[cam_id] = camera_obj
 
+            from camera_analytics.config.camera_profiles import apply_position_profile
             cam_module_settings: Dict[str, Any] = {
                 k: (dict(v) if isinstance(v, dict) else v)
                 for k, v in global_module_settings.items()
             }
+            cam_module_settings = apply_position_profile(cam_module_settings, cam_position)
             analytics_dict = cam_data.get("analytics") if isinstance(cam_data.get("analytics"), dict) else {}
 
             has_top_ms = "module_settings" in cam_data and isinstance(cam_data.get("module_settings"), dict)

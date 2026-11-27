@@ -157,6 +157,7 @@
       "camera_id": "cam_lobby_01",
       "name": "Main Lobby Entrance",
       "source": "rtsp://USER:PASSWORD@HOST/PATH",
+      "position": "eye_level",
       "gpu_id": 0,
       "enabled": true,
       "fps": 25.0,
